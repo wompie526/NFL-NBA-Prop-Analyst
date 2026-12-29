@@ -1,429 +1,165 @@
-"""
-NFL & NBA Player Prop Analyst — Version 2.3
-Sleek dark sportsbook mobile Bet Slip UI built for Streamlit Community Cloud.
 
-Version 2.3 Bug Fixes:
-1. Cleared stale Step 3 Matchup/Sport state by keying Game Script inputs
-   (Home team, spread, total, rest) to the active sport + event_id so NFL
-   numbers never linger inside an NBA matchup.
-2. Restored always-visible manual Over/Under sharp odds controls inside
-   Step 1 (Anchor Tier, Source, Sharp Line, Over Odds, Under Odds) with
-   instant Power Devig display so the Hero Verdict updates immediately from
-   MISSING DATA to PLAY / PASS / FLIP TO UNDER.
-3. Auto-snapped Platform Line to the player's real matched line from
-   The Odds API (Pinnacle / consensus) or SportsGameOdds (PrizePicks /
-   Underdog), with a clear 1-line status note underneath.
+"""
+NFL & NBA Player Prop Analyst — Version 2.4
+Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
+No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import html
 import io
+import json
 import math
 import re
-from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
 
+# Optional free game-log libraries (fail gracefully if unavailable)
 try:
     import nflreadpy  # type: ignore
-
     HAS_NFLREADPY = True
 except Exception:
+    nflreadpy = None
     HAS_NFLREADPY = False
 
 try:
     from nba_api.stats.endpoints import playergamelog  # type: ignore
     from nba_api.stats.static import players as nba_static_players  # type: ignore
-
     HAS_NBA_API = True
 except Exception:
+    playergamelog = None
+    nba_static_players = None
     HAS_NBA_API = False
 
 
-# -----------------------------------------------------------------------------
-# Page setup & dark sportsbook styling
-# -----------------------------------------------------------------------------
+# =============================================================================
+# PAGE CONFIG & GLOBAL CONSTANTS
+# =============================================================================
+
 st.set_page_config(
-    page_title="Prop Analyst v2.3",
+    page_title="Prop Analyst — v2.4",
     page_icon="📊",
-    layout="centered",
+    layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-CUSTOM_CSS = """
-<style>
-  :root {
-    --bg: #0b0f14;
-    --card: #131922;
-    --card-2: #18202c;
-    --border: #242f3d;
-    --text: #e5e7eb;
-    --muted: #94a3b8;
-    --play: #10b981;
-    --pass: #64748b;
-    --amber: #f59e0b;
-    --danger: #ef4444;
-  }
+APP_VERSION = "2.4"
 
-  .stApp {
-    background-color: var(--bg);
-    color: var(--text);
-  }
-  .block-container {
-    max-width: 540px;
-    padding-top: 0.7rem !important;
-    padding-bottom: 3rem !important;
-    padding-left: 0.85rem !important;
-    padding-right: 0.85rem !important;
-  }
-  header[data-testid="stHeader"] {
-    background: transparent;
-    height: 2.2rem;
-  }
+# Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
+BG_MAIN = "#0a0d10"
+BG_CARD = "#13171d"
+BG_ELEVATED = "#1a2029"
+BORDER_COLOR = "#252c36"
+ACCENT_LIME = "#a3e635"
+ACCENT_AMBER = "#f59e0b"
+ACCENT_SLATE = "#64748b"
+ACCENT_RED = "#f87171"
+TEXT_PRIMARY = "#f8fafc"
+TEXT_MUTED = "#94a3b8"
 
-  /* Compact header bar */
-  .top-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 0.35rem;
-  }
-  .brand-wrap {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .brand-title {
-    font-size: 1.25rem;
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    color: #f8fafc;
-    line-height: 1.1;
-  }
-  .version-badge {
-    font-size: 0.68rem;
-    font-weight: 700;
-    color: #cbd5e1;
-    background: #1e293b;
-    border: 1px solid var(--border);
-    padding: 2px 7px;
-    border-radius: 999px;
-  }
-  .feed-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 0.72rem;
-    font-weight: 700;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: #0d261e;
-    border: 1px solid #166534;
-    color: #34d399;
-    white-space: nowrap;
-  }
-  .feed-pill.warn {
-    background: #271f0f;
-    border: 1px solid #854d0e;
-    color: #fbbf24;
-  }
-  .feed-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #10b981;
-    display: inline-block;
-  }
-  .feed-pill.warn .feed-dot {
-    background: #f59e0b;
-  }
-
-  /* Tabs */
-  .stTabs [data-baseweb="tab-list"] {
-    gap: 4px;
-    border-bottom: 1px solid var(--border);
-    margin-bottom: 0.75rem;
-  }
-  .stTabs [data-baseweb="tab"] {
-    padding: 8px 10px;
-    font-size: 0.84rem;
-    font-weight: 600;
-    color: var(--muted);
-    background: transparent;
-    border-radius: 8px 8px 0 0;
-  }
-  .stTabs [aria-selected="true"] {
-    color: #f8fafc !important;
-    border-bottom: 2px solid var(--play) !important;
-  }
-
-  /* Inputs */
-  .stSelectbox > div > div,
-  .stNumberInput > div > div,
-  .stTextInput > div > div,
-  .stTextArea > div > div {
-    background-color: var(--card) !important;
-    border-color: var(--border) !important;
-    border-radius: 10px !important;
-    color: var(--text) !important;
-  }
-  label, .stMarkdown p {
-    color: #cbd5e1;
-  }
-
-  /* Match line note */
-  .match-note {
-    font-size: 0.76rem;
-    color: #94a3b8;
-    margin: -4px 0 10px 2px;
-    line-height: 1.3;
-  }
-  .match-note.ok {
-    color: #34d399;
-  }
-  .match-note.warn {
-    color: #fbbf24;
-  }
-
-  /* Hero verdict card */
-  .hero-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 15px 15px 13px 15px;
-    margin: 10px 0 12px 0;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
-  }
-  .hero-card.play {
-    border-color: #10b981;
-  }
-  .hero-card.flip,
-  .hero-card.missing {
-    border-color: #b45309;
-  }
-  .hero-card.pass {
-    border-color: #475569;
-  }
-  .hero-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-  .verdict-pill {
-    font-size: 0.72rem;
-    font-weight: 800;
-    letter-spacing: 0.04em;
-    padding: 4px 11px;
-    border-radius: 999px;
-    text-transform: uppercase;
-  }
-  .verdict-pill.play {
-    background: rgba(16, 185, 129, 0.16);
-    border: 1px solid #10b981;
-    color: #34d399;
-  }
-  .verdict-pill.pass {
-    background: rgba(100, 116, 139, 0.22);
-    border: 1px solid #64748b;
-    color: #cbd5e1;
-  }
-  .verdict-pill.flip,
-  .verdict-pill.missing {
-    background: rgba(245, 158, 11, 0.16);
-    border: 1px solid #f59e0b;
-    color: #fbbf24;
-  }
-  .conf-pill {
-    font-size: 0.72rem;
-    font-weight: 600;
-    padding: 3px 10px;
-    border-radius: 999px;
-    background: #1e293b;
-    border: 1px solid #334155;
-    color: #e2e8f0;
-  }
-  .hero-title {
-    font-size: 1.08rem;
-    font-weight: 800;
-    color: #f8fafc;
-    margin-bottom: 3px;
-  }
-  .hero-sub {
-    font-size: 0.8rem;
-    color: var(--muted);
-    margin-bottom: 12px;
-    line-height: 1.35;
-  }
-
-  /* 2x3 mini grid */
-  .mini-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    margin-bottom: 11px;
-  }
-  .mini-tile {
-    background: #0e141c;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 8px 9px;
-  }
-  .mini-label {
-    font-size: 0.68rem;
-    color: var(--muted);
-    margin-bottom: 2px;
-  }
-  .mini-val {
-    font-size: 0.92rem;
-    font-weight: 800;
-    color: #f8fafc;
-    line-height: 1.2;
-  }
-  .mini-val.play { color: #34d399; }
-  .mini-val.amber { color: #fbbf24; }
-  .mini-val.muted { color: #cbd5e1; }
-
-  .risk-box {
-    background: #0e141c;
-    border: 1px solid var(--border);
-    border-left: 3px solid var(--amber);
-    border-radius: 9px;
-    padding: 8px 10px;
-    font-size: 0.77rem;
-    color: #e2e8f0;
-    line-height: 1.35;
-  }
-  .risk-box.play { border-left-color: var(--play); }
-  .risk-box.pass { border-left-color: var(--pass); }
-
-  /* Feed status cards */
-  .feed-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 6px 8px;
-    margin-bottom: 4px;
-    background: #0e141c;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    font-size: 0.78rem;
-  }
-  .badge-ok { color: #34d399; font-weight: 700; }
-  .badge-warn { color: #fbbf24; font-weight: 700; }
-  .badge-off { color: #94a3b8; font-weight: 700; }
-
-  /* Expanders */
-  div[data-testid="stExpander"] {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    margin-bottom: 8px;
-    overflow: hidden;
-  }
-  div[data-testid="stExpander"] summary {
-    font-size: 0.88rem;
-    font-weight: 700;
-    color: #f1f5f9;
-  }
-
-  /* Primary save button */
-  .stButton > button[kind="primary"] {
-    background: #10b981 !important;
-    color: #04130d !important;
-    border: none !important;
-    font-weight: 800 !important;
-    border-radius: 10px !important;
-    padding: 0.55rem 0.9rem !important;
-  }
-  .stButton > button[kind="primary"]:hover {
-    background: #34d399 !important;
-  }
-  .stButton > button {
-    border-radius: 10px !important;
-  }
-  .devig-strip {
-    background: #0e141c;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    padding: 8px 10px;
-    font-size: 0.78rem;
-    color: #e2e8f0;
-    margin: 6px 0 8px 0;
-  }
-  .hint-box {
-    background: #0e141c;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    padding: 8px 10px;
-    font-size: 0.76rem;
-    color: #cbd5e1;
-    line-height: 1.4;
-    margin: 6px 0;
-  }
-  .warn-box {
-    background: #221a0b;
-    border: 1px solid #92400e;
-    border-radius: 9px;
-    padding: 8px 10px;
-    font-size: 0.78rem;
-    color: #fde68a;
-    margin: 6px 0;
-  }
-</style>
-"""
-st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-
-
-# -----------------------------------------------------------------------------
-# Reference tables & constants
-# -----------------------------------------------------------------------------
-NBA_STATS = [
-    ("Points", "player_points"),
+# PropHQ-style sport stat chips -> The Odds API market keys
+NBA_STAT_CHIPS: List[Tuple[str, str]] = [
+    ("All stats", "all"),
+    ("Threes", "player_threes"),
     ("Rebounds", "player_rebounds"),
+    ("PRA", "player_points_rebounds_assists"),
+    ("Points", "player_points"),
     ("Assists", "player_assists"),
-    ("3-Pointers Made", "player_threes"),
-    ("Points + Rebounds + Assists", "player_points_rebounds_assists"),
-    ("Steals", "player_steals"),
     ("Blocks", "player_blocks"),
+    ("Steals", "player_steals"),
 ]
 
-NFL_STATS = [
-    ("Pass Attempts", "player_pass_attempts"),
-    ("Passing Yards", "player_pass_yds"),
-    ("Pass TDs", "player_pass_tds"),
-    ("Carries", "player_rush_attempts"),
-    ("Rushing Yards", "player_rush_yds"),
+NFL_STAT_CHIPS: List[Tuple[str, str]] = [
+    ("All stats", "all"),
+    ("Pass Yds", "player_pass_yds"),
+    ("Rush Yds", "player_rush_yds"),
+    ("Rec Yds", "player_reception_yds"),
     ("Receptions", "player_receptions"),
-    ("Receiving Yards", "player_reception_yds"),
+    ("Pass Att", "player_pass_attempts"),
+    ("Carries", "player_rush_attempts"),
+    ("TDs", "player_anytime_td"),
 ]
 
-NFL_VOLATILITY = {
-    "Pass Attempts": (0.25, False, "Symmetric bell curve"),
-    "Carries": (0.39, False, "Symmetric bell curve"),
-    "Passing Yards": (0.30, False, "Symmetric bell curve"),
-    "Rushing Yards": (0.56, True, "Right-skewed (Workhorse 0.42× / Committee 0.63×)"),
-    "Receiving Yards": (0.64, True, "Right-skewed curve"),
-    "Receptions": (0.48, True, "Right-skewed low-count curve"),
-    "Pass TDs": (0.72, True, "Volatile low-count curve"),
+MARKET_TO_LABEL: Dict[str, str] = {k: lbl for lbl, k in NBA_STAT_CHIPS + NFL_STAT_CHIPS if k != "all"}
+LABEL_TO_MARKET: Dict[str, str] = {lbl: k for lbl, k in NBA_STAT_CHIPS + NFL_STAT_CHIPS if k != "all"}
+
+BOOKMAKER_LABELS: Dict[str, str] = {
+    "pinnacle": "Pinnacle",
+    "draftkings": "DraftKings",
+    "fanduel": "FanDuel",
+    "betmgm": "BetMGM",
+    "caesars": "Caesars",
+    "williamhill_us": "Caesars",
+    "espnbet": "ESPN BET",
+    "betrivers": "BetRivers",
+    "fanatics": "Fanatics",
+    "prizepicks": "PrizePicks",
+    "underdog": "Underdog",
 }
 
-NBA_VOLATILITY = {
-    "Points": (0.36, False, "Wide bell curve"),
-    "Rebounds": (0.42, False, "Symmetric bell curve"),
-    "Assists": (0.45, False, "Symmetric bell curve"),
-    "3-Pointers Made": (0.68, True, "Volatile low-count curve"),
-    "Points + Rebounds + Assists": (0.30, False, "Wide bell curve"),
-    "Steals": (0.85, True, "Volatile low-count curve"),
-    "Blocks": (0.85, True, "Volatile low-count curve"),
+SHARP_PRIORITY = ["pinnacle", "draftkings", "fanduel", "betmgm", "williamhill_us", "caesars", "espnbet"]
+
+SPORT_TO_ODDS_KEY = {
+    "NBA": "basketball_nba",
+    "NFL": "americanfootball_nfl",
 }
 
+SPORT_TO_ESPN = {
+    "NBA": ("basketball", "nba"),
+    "NFL": ("football", "nfl"),
+}
+
+# NFL volatility multipliers (SD / mean) & curve shape from framework v2.0+
+NFL_VOLATILITY: Dict[str, Dict[str, Any]] = {
+    "Pass Att": {"mult": 0.25, "skewed": False, "note": "Symmetric bell curve"},
+    "Carries": {"mult": 0.39, "skewed": False, "note": "Symmetric bell curve"},
+    "Pass Yds": {"mult": 0.30, "skewed": False, "note": "Symmetric bell curve"},
+    "Rush Yds (All)": {"mult": 0.56, "skewed": True, "note": "Right-skewed (big runs pull average up)"},
+    "Rush Yds (Workhorse 80+ ypg)": {"mult": 0.42, "skewed": True, "note": "Right-skewed, tighter range"},
+    "Rush Yds (Committee <60 ypg)": {"mult": 0.63, "skewed": True, "note": "Right-skewed, wide boom/bust"},
+    "Rec Yds": {"mult": 0.64, "skewed": True, "note": "Right-skewed (big catches pull average up)"},
+    "Receptions": {"mult": 0.45, "skewed": False, "note": "Moderate low-count volatility"},
+    "TDs": {"mult": 0.90, "skewed": True, "note": "Very volatile low-count stat"},
+}
+
+# Team abbreviation lookup (common NBA & NFL full names -> abbr)
+TEAM_ABBR: Dict[str, str] = {
+    # NBA
+    "Atlanta Hawks": "ATL", "Boston Celtics": "BOS", "Brooklyn Nets": "BKN",
+    "Charlotte Hornets": "CHA", "Chicago Bulls": "CHI", "Cleveland Cavaliers": "CLE",
+    "Dallas Mavericks": "DAL", "Denver Nuggets": "DEN", "Detroit Pistons": "DET",
+    "Golden State Warriors": "GSW", "Houston Rockets": "HOU", "Indiana Pacers": "IND",
+    "LA Clippers": "LAC", "Los Angeles Clippers": "LAC", "Los Angeles Lakers": "LAL",
+    "Memphis Grizzlies": "MEM", "Miami Heat": "MIA", "Milwaukee Bucks": "MIL",
+    "Minnesota Timberwolves": "MIN", "New Orleans Pelicans": "NOP", "New York Knicks": "NYK",
+    "Oklahoma City Thunder": "OKC", "Orlando Magic": "ORL", "Philadelphia 76ers": "PHI",
+    "Phoenix Suns": "PHX", "Portland Trail Blazers": "POR", "Sacramento Kings": "SAC",
+    "San Antonio Spurs": "SAS", "Toronto Raptors": "TOR", "Utah Jazz": "UTA",
+    "Washington Wizards": "WAS",
+    # NFL
+    "Arizona Cardinals": "ARI", "Atlanta Falcons": "ATL", "Baltimore Ravens": "BAL",
+    "Buffalo Bills": "BUF", "Carolina Panthers": "CAR", "Chicago Bears": "CHI",
+    "Cincinnati Bengals": "CIN", "Cleveland Browns": "CLE", "Dallas Cowboys": "DAL",
+    "Denver Broncos": "DEN", "Detroit Lions": "DET", "Green Bay Packers": "GB",
+    "Houston Texans": "HOU", "Indianapolis Colts": "IND", "Jacksonville Jaguars": "JAX",
+    "Kansas City Chiefs": "KC", "Las Vegas Raiders": "LV", "Los Angeles Chargers": "LAC",
+    "Los Angeles Rams": "LAR", "Miami Dolphins": "MIA", "Minnesota Vikings": "MIN",
+    "New England Patriots": "NE", "New Orleans Saints": "NO", "New York Giants": "NYG",
+    "New York Jets": "NYJ", "Philadelphia Eagles": "PHI", "Pittsburgh Steelers": "PIT",
+    "San Francisco 49ers": "SF", "Seattle Seahawks": "SEA", "Tampa Bay Buccaneers": "TB",
+    "Tennessee Titans": "TEN", "Washington Commanders": "WAS",
+}
+
+ABBR_TO_FULL: Dict[str, str] = {}
+for _full, _ab in TEAM_ABBR.items():
+    ABBR_TO_FULL.setdefault(_ab, _full)
+
+# NFL stadium lookup for Open-Meteo wind checks (lat, lon, is_dome)
 NFL_STADIUMS: Dict[str, Tuple[float, float, bool]] = {
     "Arizona Cardinals": (33.5276, -112.2626, True),
     "Atlanta Falcons": (33.7554, -84.4010, True),
@@ -439,7 +175,7 @@ NFL_STADIUMS: Dict[str, Tuple[float, float, bool]] = {
     "Green Bay Packers": (44.5013, -88.0622, False),
     "Houston Texans": (29.6847, -95.4107, True),
     "Indianapolis Colts": (39.7601, -86.1639, True),
-    "Jacksonville Jaguars": (30.3240, -81.6373, False),
+    "Jacksonville Jaguars": (30.3239, -81.6373, False),
     "Kansas City Chiefs": (39.0489, -94.4839, False),
     "Las Vegas Raiders": (36.0909, -115.1833, True),
     "Los Angeles Chargers": (33.9535, -118.3390, True),
@@ -452,1952 +188,2480 @@ NFL_STADIUMS: Dict[str, Tuple[float, float, bool]] = {
     "New York Jets": (40.8128, -74.0742, False),
     "Philadelphia Eagles": (39.9008, -75.1675, False),
     "Pittsburgh Steelers": (40.4468, -80.0158, False),
-    "San Francisco 49ers": (37.4030, -121.9698, False),
+    "San Francisco 49ers": (37.4033, -121.9694, False),
     "Seattle Seahawks": (47.5952, -122.3316, False),
     "Tampa Bay Buccaneers": (27.9759, -82.5033, False),
     "Tennessee Titans": (36.1665, -86.7713, False),
     "Washington Commanders": (38.9076, -76.8645, False),
 }
 
-NFL_TEAM_ABBR = {
-    "Arizona Cardinals": "ARI",
-    "Atlanta Falcons": "ATL",
-    "Baltimore Ravens": "BAL",
-    "Buffalo Bills": "BUF",
-    "Carolina Panthers": "CAR",
-    "Chicago Bears": "CHI",
-    "Cincinnati Bengals": "CIN",
-    "Cleveland Browns": "CLE",
-    "Dallas Cowboys": "DAL",
-    "Denver Broncos": "DEN",
-    "Detroit Lions": "DET",
-    "Green Bay Packers": "GB",
-    "Houston Texans": "HOU",
-    "Indianapolis Colts": "IND",
-    "Jacksonville Jaguars": "JAX",
-    "Kansas City Chiefs": "KC",
-    "Las Vegas Raiders": "LV",
-    "Los Angeles Chargers": "LAC",
-    "Los Angeles Rams": "LAR",
-    "Miami Dolphins": "MIA",
-    "Minnesota Vikings": "MIN",
-    "New England Patriots": "NE",
-    "New Orleans Saints": "NO",
-    "New York Giants": "NYG",
-    "New York Jets": "NYJ",
-    "Philadelphia Eagles": "PHI",
-    "Pittsburgh Steelers": "PIT",
-    "San Francisco 49ers": "SF",
-    "Seattle Seahawks": "SEA",
-    "Tampa Bay Buccaneers": "TB",
-    "Tennessee Titans": "TEN",
-    "Washington Commanders": "WAS",
+DEFAULT_LOG_COLUMNS = [
+    "Date", "Sport", "Matchup", "Player", "Stat", "Side", "Line",
+    "Platform", "Hurdle %", "True % Low", "True % High", "Edge %",
+    "Confidence", "Verdict", "Stake $", "Entry Odds", "Pinnacle Close Odds",
+    "CLV %", "Result", "Notes",
+]
+
+CORRELATION_TEMPLATES: Dict[str, Dict[str, str]] = {
+    "Custom": {
+        "script": "",
+        "hint": "Write your own 1-sentence story for how the game plays out.",
+    },
+    "NFL: Leading RB + Trailing QB/WR1": {
+        "script": "Team A builds an early lead and leans on its running back while Team B throws heavily to catch up.",
+        "hint": "RB rushes/yards Over + opposing QB attempts/yards Over + opposing WR1 receptions/yards Over usually move together.",
+    },
+    "NBA: PG Assists + Roll-Man Points/Rebounds": {
+        "script": "The offense runs steady pick-and-roll action against drop coverage, creating easy looks inside.",
+        "hint": "Starting PG assists Over pairs well with the starting center's points Over (and sometimes rebounds Over).",
+    },
 }
 
-NBA_TEAM_ABBR = {
-    "Atlanta Hawks": "ATL",
-    "Boston Celtics": "BOS",
-    "Brooklyn Nets": "BKN",
-    "Charlotte Hornets": "CHA",
-    "Chicago Bulls": "CHI",
-    "Cleveland Cavaliers": "CLE",
-    "Dallas Mavericks": "DAL",
-    "Denver Nuggets": "DEN",
-    "Detroit Pistons": "DET",
-    "Golden State Warriors": "GSW",
-    "Houston Rockets": "HOU",
-    "Indiana Pacers": "IND",
-    "LA Clippers": "LAC",
-    "Los Angeles Clippers": "LAC",
-    "Los Angeles Lakers": "LAL",
-    "Memphis Grizzlies": "MEM",
-    "Miami Heat": "MIA",
-    "Milwaukee Bucks": "MIL",
-    "Minnesota Timberwolves": "MIN",
-    "New Orleans Pelicans": "NOP",
-    "New York Knicks": "NYK",
-    "Oklahoma City Thunder": "OKC",
-    "Orlando Magic": "ORL",
-    "Philadelphia 76ers": "PHI",
-    "Phoenix Suns": "PHX",
-    "Portland Trail Blazers": "POR",
-    "Sacramento Kings": "SAC",
-    "San Antonio Spurs": "SAS",
-    "Toronto Raptors": "TOR",
-    "Utah Jazz": "UTA",
-    "Washington Wizards": "WAS",
+# Platform baseline break-even probabilities
+PLATFORM_HURDLES = {
+    "Kalshi": 0.50,        # overridden by contract ask price + fee
+    "PrizePicks": 0.5434,  # 5-Pick Flex implied per-leg hurdle
+    "Underdog": 0.5495,    # standard multiplier implied per-leg hurdle
 }
 
-ANCHOR_OPTIONS = [
-    "Auto (from live APIs)",
-    "Tier 1 (Pinnacle)",
-    "Tier 2 (DK + FD / 2+ books backup)",
-    "Tier 3 (Missing)",
-]
 
-SOURCE_OPTIONS = [
-    "Auto (The Odds API)",
-    "Betwatch.io",
-    "WagerWise",
-    "PropCruncher",
-    "OddsPortal",
-    "SportsGameOdds",
-    "Manual",
-]
+# =============================================================================
+# CUSTOM CSS — CLEAN DARK OBSIDIAN + LIME ACCENT (MOBILE-FIRST)
+# =============================================================================
 
-LOG_COLUMNS = [
-    "Date",
-    "Sport",
-    "Matchup",
-    "Player",
-    "Stat",
-    "Side",
-    "Line",
-    "Platform",
-    "Hurdle %",
-    "True %",
-    "Edge %",
-    "Confidence",
-    "Anchor",
-    "Verdict",
-    "Stake $",
-    "$ EV",
-    "Pinnacle Close (American)",
-    "CLV %",
-    "Result",
-    "Biggest Risk",
-]
+def inject_css() -> None:
+    st.markdown(
+        f"""
+        <style>
+        /* App background & mobile spacing */
+        .stApp {{
+            background-color: {BG_MAIN};
+            color: {TEXT_PRIMARY};
+            font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+        }}
+        .block-container {{
+            padding-top: 0.75rem !important;
+            padding-bottom: 3rem !important;
+            padding-left: 0.85rem !important;
+            padding-right: 0.85rem !important;
+            max-width: 820px !important;
+            margin: 0 auto !important;
+        }}
+        #MainMenu, footer, header {{
+            visibility: hidden;
+            height: 0;
+        }}
+
+        /* Typography */
+        h1, h2, h3, h4 {{
+            color: {TEXT_PRIMARY} !important;
+            letter-spacing: -0.02em;
+        }}
+        p, label, span, div {{
+            color: inherit;
+        }}
+        .brand-title {{
+            font-size: 1.55rem;
+            font-weight: 800;
+            letter-spacing: -0.03em;
+            color: {TEXT_PRIMARY};
+            margin: 0;
+            line-height: 1.1;
+        }}
+        .brand-sub {{
+            font-size: 0.72rem;
+            color: {TEXT_MUTED};
+            margin-left: 0.4rem;
+            font-weight: 500;
+        }}
+
+        /* Segmented toggle buttons (NFL | NBA & Nav tabs) */
+        div[data-testid="stRadio"] > div {{
+            gap: 0.25rem !important;
+        }}
+        .stButton > button {{
+            border-radius: 10px !important;
+            border: 1px solid {BORDER_COLOR} !important;
+            background-color: {BG_CARD} !important;
+            color: {TEXT_PRIMARY} !important;
+            font-weight: 600 !important;
+            font-size: 0.84rem !important;
+            padding: 0.4rem 0.75rem !important;
+            transition: all 0.15s ease !important;
+            white-space: nowrap !important;
+        }}
+        .stButton > button:hover {{
+            border-color: {ACCENT_LIME} !important;
+            color: {ACCENT_LIME} !important;
+        }}
+        .stButton > button[kind="primary"] {{
+            background-color: {ACCENT_LIME} !important;
+            color: #0a0d10 !important;
+            border-color: {ACCENT_LIME} !important;
+            font-weight: 800 !important;
+        }}
+        .stButton > button[kind="primary"]:hover {{
+            background-color: #bef264 !important;
+            color: #0a0d10 !important;
+            border-color: #bef264 !important;
+        }}
+
+        /* Freshness banner */
+        .fresh-banner {{
+            background: linear-gradient(90deg, rgba(217, 119, 6, 0.16), rgba(217, 119, 6, 0.08));
+            border: 1px solid rgba(245, 158, 11, 0.42);
+            border-left: 3px solid {ACCENT_AMBER};
+            border-radius: 10px;
+            padding: 0.55rem 0.8rem;
+            font-size: 0.8rem;
+            line-height: 1.3;
+            color: #fcd34d;
+            font-weight: 600;
+        }}
+        .fresh-banner-ok {{
+            background: rgba(163, 230, 53, 0.08);
+            border: 1px solid rgba(163, 230, 53, 0.3);
+            border-left: 3px solid {ACCENT_LIME};
+            border-radius: 10px;
+            padding: 0.55rem 0.8rem;
+            font-size: 0.8rem;
+            line-height: 1.3;
+            color: #d9f99d;
+            font-weight: 600;
+        }}
+
+        /* PropHQ stacked horizontal scrollable pill bars */
+        div[data-testid="stPills"] > div {{
+            display: flex !important;
+            flex-wrap: nowrap !important;
+            overflow-x: auto !important;
+            gap: 0.4rem !important;
+            padding: 0.12rem 0 0.28rem 0 !important;
+            scrollbar-width: none !important;
+            -webkit-overflow-scrolling: touch !important;
+        }}
+        div[data-testid="stPills"] > div::-webkit-scrollbar {{
+            display: none !important;
+        }}
+        div[data-testid="stPills"] button {{
+            flex: 0 0 auto !important;
+            white-space: nowrap !important;
+            border-radius: 999px !important;
+            background-color: #15191f !important;
+            border: 1px solid {BORDER_COLOR} !important;
+            color: #cbd5e1 !important;
+            font-size: 0.8rem !important;
+            font-weight: 600 !important;
+            padding: 0.3rem 0.78rem !important;
+            min-height: 32px !important;
+        }}
+        div[data-testid="stPills"] button[aria-pressed="true"],
+        div[data-testid="stPills"] button[kind="pillsActive"] {{
+            background-color: rgba(163, 230, 53, 0.12) !important;
+            border: 1.5px solid {ACCENT_LIME} !important;
+            color: #f8fafc !important;
+            font-weight: 700 !important;
+        }}
+
+        /* Top nav tab strip */
+        .nav-active button {{
+            border: none !important;
+            border-bottom: 2.5px solid {ACCENT_LIME} !important;
+            border-radius: 0 !important;
+            background: transparent !important;
+            color: {TEXT_PRIMARY} !important;
+            font-weight: 800 !important;
+            padding: 0.35rem 0.4rem !important;
+        }}
+        .nav-inactive button {{
+            border: none !important;
+            border-bottom: 2.5px solid transparent !important;
+            border-radius: 0 !important;
+            background: transparent !important;
+            color: {TEXT_MUTED} !important;
+            font-weight: 600 !important;
+            padding: 0.35rem 0.4rem !important;
+        }}
+        .nav-inactive button:hover {{
+            color: {TEXT_PRIMARY} !important;
+            border-color: transparent !important;
+        }}
+
+        /* Compact Prop Cards */
+        .prop-card {{
+            background-color: {BG_CARD};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 12px;
+            padding: 0.7rem 0.85rem;
+            margin-bottom: 0.18rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.75rem;
+        }}
+        .prop-left {{
+            min-width: 0;
+            flex: 1 1 auto;
+        }}
+        .prop-player {{
+            font-size: 0.96rem;
+            font-weight: 700;
+            color: {TEXT_PRIMARY};
+            line-height: 1.25;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }}
+        .prop-line {{
+            font-size: 0.8rem;
+            color: #cbd5e1;
+            font-weight: 500;
+            margin-top: 1px;
+        }}
+        .prop-meta {{
+            font-size: 0.73rem;
+            color: {TEXT_MUTED};
+            margin-top: 2px;
+        }}
+        .prop-right {{
+            text-align: right;
+            flex: 0 0 auto;
+        }}
+        .prop-prob {{
+            font-size: 1.15rem;
+            font-weight: 800;
+            color: {TEXT_PRIMARY};
+            line-height: 1.15;
+            font-variant-numeric: tabular-nums;
+        }}
+        .prop-ev-pos {{
+            font-size: 0.74rem;
+            font-weight: 700;
+            color: {ACCENT_LIME};
+            font-variant-numeric: tabular-nums;
+        }}
+        .prop-ev-neg {{
+            font-size: 0.74rem;
+            font-weight: 600;
+            color: {TEXT_MUTED};
+            font-variant-numeric: tabular-nums;
+        }}
+
+        /* Count line */
+        .count-line {{
+            font-size: 0.8rem;
+            color: {TEXT_MUTED};
+            font-weight: 600;
+            margin: 0.35rem 0 0.5rem 0;
+        }}
+        .count-line span.pos {{
+            color: {ACCENT_LIME};
+            font-weight: 700;
+        }}
+
+        /* Detail drawer tables inside prop cards */
+        .detail-title {{
+            font-size: 0.78rem;
+            font-weight: 700;
+            color: {TEXT_MUTED};
+            margin: 0.45rem 0 0.3rem 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }}
+        .agree-high {{
+            color: {ACCENT_LIME};
+            font-size: 0.72rem;
+            font-weight: 700;
+        }}
+        .agree-split {{
+            color: {ACCENT_AMBER};
+            font-size: 0.72rem;
+            font-weight: 700;
+        }}
+        table.prophq-tbl {{
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.77rem;
+            margin-bottom: 0.45rem;
+            font-variant-numeric: tabular-nums;
+        }}
+        table.prophq-tbl th {{
+            text-align: left;
+            color: {TEXT_MUTED};
+            font-weight: 600;
+            padding: 0.3rem 0.35rem;
+            border-bottom: 1px solid {BORDER_COLOR};
+        }}
+        table.prophq-tbl th.num, table.prophq-tbl td.num {{
+            text-align: right;
+        }}
+        table.prophq-tbl td {{
+            padding: 0.35rem 0.35rem;
+            border-bottom: 1px solid rgba(37, 44, 54, 0.55);
+            color: #e2e8f0;
+        }}
+        table.prophq-tbl td.ev-pos {{
+            color: {ACCENT_LIME};
+            font-weight: 700;
+            text-align: right;
+        }}
+        table.prophq-tbl td.ev-neg {{
+            color: #cbd5e1;
+            text-align: right;
+        }}
+
+        /* Hero verdict card on Slip */
+        .hero-card {{
+            background-color: {BG_CARD};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 14px;
+            padding: 0.95rem 1.05rem;
+            margin: 0.5rem 0 0.75rem 0;
+        }}
+        .hero-top {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 0.5rem;
+            margin-bottom: 0.75rem;
+        }}
+        .hero-badge {{
+            font-size: 0.85rem;
+            font-weight: 800;
+            padding: 0.25rem 0.75rem;
+            border-radius: 999px;
+            letter-spacing: 0.02em;
+            text-transform: uppercase;
+        }}
+        .badge-play {{
+            background: rgba(163, 230, 53, 0.16);
+            color: {ACCENT_LIME};
+            border: 1px solid {ACCENT_LIME};
+        }}
+        .badge-pass {{
+            background: rgba(100, 116, 139, 0.18);
+            color: #cbd5e1;
+            border: 1px solid {ACCENT_SLATE};
+        }}
+        .badge-flip {{
+            background: rgba(245, 158, 11, 0.16);
+            color: #fbbf24;
+            border: 1px solid {ACCENT_AMBER};
+        }}
+        .badge-missing {{
+            background: rgba(245, 158, 11, 0.12);
+            color: #fcd34d;
+            border: 1px dashed {ACCENT_AMBER};
+        }}
+        .mini-grid {{
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 0.5rem;
+        }}
+        .mini-cell {{
+            background: {BG_ELEVATED};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 10px;
+            padding: 0.45rem 0.6rem;
+        }}
+        .mini-label {{
+            font-size: 0.68rem;
+            color: {TEXT_MUTED};
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }}
+        .mini-val {{
+            font-size: 0.96rem;
+            font-weight: 800;
+            color: {TEXT_PRIMARY};
+            margin-top: 1px;
+            font-variant-numeric: tabular-nums;
+        }}
+
+        /* Feed badge pill */
+        .feed-pill {{
+            display: inline-block;
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 0.2rem 0.55rem;
+            border-radius: 999px;
+            background: rgba(163, 230, 53, 0.12);
+            border: 1px solid rgba(163, 230, 53, 0.4);
+            color: {ACCENT_LIME};
+        }}
+        .feed-pill-warn {{
+            display: inline-block;
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 0.2rem 0.55rem;
+            border-radius: 999px;
+            background: rgba(245, 158, 11, 0.12);
+            border: 1px solid rgba(245, 158, 11, 0.4);
+            color: #fbbf24;
+        }}
+
+        /* Expanders */
+        div[data-testid="stExpander"] {{
+            background-color: {BG_CARD};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 10px;
+            margin-bottom: 0.45rem;
+        }}
+        div[data-testid="stExpander"] summary {{
+            font-size: 0.84rem;
+            font-weight: 600;
+            color: #e2e8f0;
+        }}
+
+        /* Inputs */
+        input, textarea, select {{
+            background-color: {BG_CARD} !important;
+            color: {TEXT_PRIMARY} !important;
+            border-color: {BORDER_COLOR} !important;
+        }}
+        div[data-testid="stTextInput"] input {{
+            border-radius: 10px !important;
+            background-color: {BG_CARD} !important;
+            border: 1px solid {BORDER_COLOR} !important;
+            color: {TEXT_PRIMARY} !important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
-# -----------------------------------------------------------------------------
-# Math & parsing helpers
-# -----------------------------------------------------------------------------
-def parse_american_odds(raw: Any) -> Optional[int]:
-    if raw is None:
-        return None
-    s = str(raw).strip().replace("−", "-").replace("+", "")
-    if not s or s.lower() in {"none", "null", "missing", "-", "n/a"}:
-        return None
-    try:
-        val = int(round(float(s)))
-    except ValueError:
-        return None
-    if -99 < val < 100 or val == 0:
-        return None
-    return val
+def pills_selector(
+    label: str,
+    options: List[str],
+    default: str,
+    key: str,
+) -> str:
+    """Horizontal pill bar using native st.pills when available, safe fallback otherwise."""
+    if not options:
+        return default
+    if default not in options:
+        default = options[0]
+    if hasattr(st, "pills"):
+        val = st.pills(
+            label,
+            options=options,
+            default=default,
+            selection_mode="single",
+            label_visibility="collapsed",
+            key=key,
+        )
+        return val if val in options else default
+    idx = options.index(default) if default in options else 0
+    return st.radio(
+        label,
+        options=options,
+        index=idx,
+        horizontal=True,
+        label_visibility="collapsed",
+        key=key,
+    )
 
 
-def american_to_implied(odds: Optional[int]) -> Optional[float]:
-    if odds is None:
+# =============================================================================
+# MATH HELPERS (PURE PYTHON STDLIB)
+# =============================================================================
+
+def american_to_implied(odds: Optional[float]) -> Optional[float]:
+    if odds is None or odds == 0:
         return None
     if odds > 0:
         return 100.0 / (odds + 100.0)
-    return abs(odds) / (abs(odds) + 100.0)
+    return (-odds) / ((-odds) + 100.0)
 
 
-def prob_to_american(prob: float) -> str:
-    p = max(0.005, min(0.995, prob))
-    if p >= 0.5:
-        val = -round((p / (1.0 - p)) * 100.0)
-        return f"{int(val)}"
-    val = round(((1.0 - p) / p) * 100.0)
-    return f"+{int(val)}"
+def american_to_decimal(odds: Optional[float]) -> Optional[float]:
+    if odds is None or odds == 0:
+        return None
+    if odds > 0:
+        return 1.0 + (odds / 100.0)
+    return 1.0 + (100.0 / (-odds))
 
 
-def power_devig(over_odds: Optional[int], under_odds: Optional[int]) -> Tuple[Optional[float], Optional[float]]:
-    """Strip vig using the Power method (p_o^k + p_u^k = 1)."""
-    p_o = american_to_implied(over_odds)
-    p_u = american_to_implied(under_odds)
-    if p_o is None or p_u is None:
-        return None, None
-    total = p_o + p_u
-    if total <= 0:
-        return None, None
+def prob_to_american(prob: Optional[float]) -> str:
+    if prob is None or prob <= 0.0 or prob >= 1.0:
+        return "—"
+    if prob >= 0.5:
+        val = -round((prob / (1.0 - prob)) * 100)
+        return f"{val}"
+    val = round(((1.0 - prob) / prob) * 100)
+    return f"+{val}"
+
+
+def fmt_american(odds: Optional[float]) -> str:
+    if odds is None:
+        return "—"
+    oi = int(round(odds))
+    return f"+{oi}" if oi > 0 else f"{oi}"
+
+
+def power_devig(p1_raw: float, p2_raw: float) -> Tuple[float, float]:
+    """Vig-free two-way probabilities using the Power method (p1^k + p2^k = 1)."""
+    if p1_raw <= 0 or p2_raw <= 0:
+        return 0.5, 0.5
+    total = p1_raw + p2_raw
     if abs(total - 1.0) < 1e-6:
-        return p_o, p_u
-
-    lo, hi = 0.25, 4.0
+        return p1_raw, p2_raw
+    # Bisection for k in [0.1, 10.0]
+    lo, hi = 0.05, 10.0
     for _ in range(60):
-        mid = 0.5 * (lo + hi)
-        s = (p_o ** mid) + (p_u ** mid)
-        if s > 1.0:
+        mid = (lo + hi) / 2.0
+        val = (p1_raw ** mid) + (p2_raw ** mid)
+        if val > 1.0:
             lo = mid
         else:
             hi = mid
-    k = 0.5 * (lo + hi)
-    fair_o = p_o ** k
-    fair_u = p_u ** k
-    norm = fair_o + fair_u
-    if norm <= 0:
-        return None, None
-    return fair_o / norm, fair_u / norm
+    k = (lo + hi) / 2.0
+    f1 = p1_raw ** k
+    f2 = p2_raw ** k
+    s = f1 + f2
+    if s <= 0:
+        return p1_raw / total, p2_raw / total
+    return f1 / s, f2 / s
 
 
-def norm_cdf(z: float) -> float:
-    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+def kalshi_taker_fee(p: float) -> float:
+    """Kalshi taker fee formula: 0.07 * p * (1 - p)."""
+    p = max(0.0, min(1.0, p))
+    return 0.07 * p * (1.0 - p)
 
 
-def prob_over_distribution(line: float, mean: float, sd: float, right_skewed: bool) -> float:
+def kalshi_breakeven(cents: float) -> float:
+    """Effective break-even probability on Kalshi including taker fee."""
+    p = max(0.01, min(0.99, cents / 100.0))
+    return min(0.995, p + kalshi_taker_fee(p))
+
+
+def calc_ev_pct(true_prob: Optional[float], breakeven_prob: Optional[float]) -> Optional[float]:
+    """Expected return % on stake: (true_prob / breakeven_prob - 1) * 100."""
+    if true_prob is None or breakeven_prob is None or breakeven_prob <= 0:
+        return None
+    return ((true_prob / breakeven_prob) - 1.0) * 100.0
+
+
+def norm_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def lognormal_params(mean: float, sd: float) -> Tuple[float, float]:
+    """Convert arithmetic (mean, sd) into lognormal (mu, sigma)."""
     if mean <= 0 or sd <= 0:
-        return 0.5
-    if right_skewed:
-        var = sd * sd
-        sigma2 = math.log(1.0 + var / (mean * mean))
-        sigma = math.sqrt(max(sigma2, 1e-8))
-        mu = math.log(mean) - 0.5 * sigma2
+        return 0.0, 0.0
+    v = (sd / mean) ** 2
+    sigma = math.sqrt(math.log(1.0 + v))
+    mu = math.log(mean) - 0.5 * sigma * sigma
+    return mu, sigma
+
+
+def prob_over_line(mean: float, sd: float, line: float, skewed: bool = False) -> float:
+    if sd <= 0:
+        return 1.0 if mean > line else 0.0
+    if skewed and mean > 0:
         if line <= 0:
-            return 0.999
+            return 0.995
+        mu, sigma = lognormal_params(mean, sd)
+        if sigma <= 0:
+            return 1.0 if mean > line else 0.0
         z = (math.log(line) - mu) / sigma
-        return max(0.001, min(0.999, 1.0 - norm_cdf(z)))
+        return max(0.005, min(0.995, 1.0 - norm_cdf(z)))
     z = (line - mean) / sd
-    return max(0.001, min(0.999, 1.0 - norm_cdf(z)))
+    return max(0.005, min(0.995, 1.0 - norm_cdf(z)))
 
 
 def lognormal_median(mean: float, sd: float) -> float:
     if mean <= 0 or sd <= 0:
-        return mean
-    sigma2 = math.log(1.0 + (sd * sd) / (mean * mean))
-    return mean * math.exp(-0.5 * sigma2)
+        return max(0.0, mean)
+    mu, _ = lognormal_params(mean, sd)
+    return math.exp(mu)
 
 
-def kalshi_fee(price: float) -> float:
-    p = max(0.0, min(1.0, price))
-    return 0.07 * p * (1.0 - p)
+def calc_clv_pct(entry_odds: Optional[float], close_odds: Optional[float]) -> Optional[float]:
+    """Simple Closing Line Value % comparing entry implied vs closing implied."""
+    pe = american_to_implied(entry_odds)
+    pc = american_to_implied(close_odds)
+    if pe is None or pc is None or pe <= 0:
+        return None
+    return ((pc - pe) / pe) * 100.0
 
 
-def strip_player_suffix(display_name: str) -> str:
-    """Strip ' (TEAM · POS)' or ' (TEAM - POS)' suffix cleanly."""
-    if not display_name:
-        return ""
-    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", str(display_name)).strip()
-    return cleaned
+def normalize_name(name: str) -> str:
+    """Clean player name for matching across APIs."""
+    s = re.sub(r"[^a-z0-9 ]", "", (name or "").lower())
+    for suffix in (" jr", " sr", " iii", " ii", " iv", " v"):
+        if s.endswith(suffix):
+            s = s[: -len(suffix)]
+    return " ".join(s.split())
 
 
-def norm_name(s: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+def short_team(team_name: str) -> str:
+    if not team_name:
+        return "—"
+    if team_name in TEAM_ABBR:
+        return TEAM_ABBR[team_name]
+    parts = team_name.strip().split()
+    return parts[-1][:3].upper() if parts else team_name[:3].upper()
 
 
-def fmt_time_local(iso_str: str) -> str:
-    if not iso_str:
-        return "TBD"
-    try:
-        dt = datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
-        # Convert to US/Pacific-friendly display (UTC-8 in winter)
-        pt = dt.astimezone(timezone(timedelta(hours=-8)))
-        return pt.strftime("%b %d · %I:%M %p").replace(" 0", " ")
-    except Exception:
-        return iso_str[:16]
-
-
-def get_secret_list(prefix: str, count: int) -> List[str]:
-    keys: List[str] = []
-    for i in range(1, count + 1):
-        val = ""
+def format_matchup_pill(away: str, home: str, commence_iso: str) -> str:
+    aw = short_team(away)
+    hm = short_team(home)
+    time_txt = ""
+    if commence_iso:
         try:
-            val = str(st.secrets.get(f"{prefix}_{i}", "") or "").strip()
+            parsed = dt.datetime.fromisoformat(commence_iso.replace("Z", "+00:00"))
+            # Show local Pacific time friendly format
+            pt = parsed - dt.timedelta(hours=8)
+            day_str = pt.strftime("%a")
+            hr = pt.strftime("%I:%M %p").lstrip("0")
+            time_txt = f" · {day_str} {hr}"
         except Exception:
-            val = ""
-        if val:
-            keys.append(val)
+            pass
+    return f"{aw} @ {hm}{time_txt}"
+
+
+# =============================================================================
+# SECRET KEY HELPERS (ROTATING KEYS FOR ODDS API & SPORTSGAMEODDS)
+# =============================================================================
+
+def _get_secret(key: str) -> str:
+    try:
+        val = st.secrets.get(key, "")
+        return str(val).strip() if val else ""
+    except Exception:
+        return ""
+
+
+def get_odds_api_keys() -> List[str]:
+    keys = []
+    for k in ("ODDS_API_KEY_1", "ODDS_API_KEY_2", "ODDS_API_KEY_3", "ODDS_API_KEY"):
+        v = _get_secret(k)
+        if v and v not in keys:
+            keys.append(v)
     return keys
 
 
-def safe_float(val: Any, default: float = 0.0) -> float:
-    try:
-        if val is None or val == "":
-            return default
-        return float(val)
-    except Exception:
-        return default
+def get_sgo_keys() -> List[str]:
+    keys = []
+    for k in ("SPORTSGAMEODDS_KEY_1", "SPORTSGAMEODDS_KEY_2", "SPORTSGAMEODDS_KEY"):
+        v = _get_secret(k)
+        if v and v not in keys:
+            keys.append(v)
+    return keys
 
 
-def safe_str(val: Any) -> str:
-    if val is None:
-        return ""
-    return str(val).strip()
-
-
-# -----------------------------------------------------------------------------
-# Live data loaders (graceful fallback, never invent numbers)
-# -----------------------------------------------------------------------------
-def _odds_api_get(path: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
-    keys = get_secret_list("ODDS_API_KEY", 3)
+def odds_api_get(url: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
+    """Call The Odds API rotating through ODDS_API_KEY_1..3 on 401/429."""
+    keys = get_odds_api_keys()
     if not keys:
-        return None, "No key saved"
-    last_err = "Unavailable"
-    for idx, key in enumerate(keys, start=1):
+        return None, "Missing"
+    last_status = "Missing"
+    for idx, api_key in enumerate(keys, start=1):
+        p = dict(params)
+        p["apiKey"] = api_key
         try:
-            q = dict(params)
-            q["apiKey"] = key
-            resp = requests.get(f"https://api.the-odds-api.com/v4{path}", params=q, timeout=12)
-            if resp.status_code == 200:
-                return resp.json(), f"Loaded (Key {idx}/{len(keys)})"
-            if resp.status_code in (401, 429):
-                last_err = "Key Limit Reached"
+            r = requests.get(url, params=p, timeout=12)
+            if r.status_code == 200:
+                return r.json(), f"Loaded (Key {idx})"
+            if r.status_code in (401, 429):
+                last_status = "Key Limit Reached"
                 continue
-            last_err = f"HTTP {resp.status_code}"
+            last_status = f"Error {r.status_code}"
         except Exception:
-            last_err = "Connection issue"
-    return None, last_err
+            last_status = "Missing"
+    return None, last_status
 
 
-def _sgo_get(path: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
-    keys = get_secret_list("SPORTSGAMEODDS_KEY", 2)
+def sgo_api_get(url: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
+    """Call SportsGameOdds rotating through SPORTSGAMEODDS_KEY_1..2 on 401/429."""
+    keys = get_sgo_keys()
     if not keys:
-        return None, "No key saved"
-    last_err = "Unavailable"
-    for idx, key in enumerate(keys, start=1):
+        return None, "Missing"
+    last_status = "Missing"
+    for idx, api_key in enumerate(keys, start=1):
+        p = dict(params)
+        headers = {"X-Api-Key": api_key}
         try:
-            headers = {"X-Api-Key": key}
-            resp = requests.get(
-                f"https://api.sportsgameodds.com/v2{path}",
-                params=params,
-                headers=headers,
-                timeout=12,
-            )
-            if resp.status_code == 200:
-                return resp.json(), f"Loaded (Key {idx}/{len(keys)})"
-            if resp.status_code in (401, 429):
-                last_err = "Key Limit Reached"
+            r = requests.get(url, params=p, headers=headers, timeout=12)
+            if r.status_code == 200:
+                return r.json(), f"Loaded (Key {idx})"
+            if r.status_code in (401, 429):
+                last_status = "Key Limit Reached"
                 continue
-            last_err = f"HTTP {resp.status_code}"
+            last_status = f"Error {r.status_code}"
         except Exception:
-            last_err = "Connection issue"
-    return None, last_err
+            last_status = "Missing"
+    return None, last_status
 
 
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_odds_games(sport: str) -> Tuple[List[Dict[str, Any]], str]:
-    sport_key = "americanfootball_nfl" if sport == "NFL" else "basketball_nba"
-    data, status = _odds_api_get(
-        f"/sports/{sport_key}/odds",
+# =============================================================================
+# LIVE DATA PULLERS (CACHED, GRACEFUL FALLBACK, ZERO FAKE NUMBERS)
+# =============================================================================
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_upcoming_games(sport: str) -> Tuple[List[Dict[str, Any]], str]:
+    """Fetch upcoming matchups, spreads, and totals from The Odds API."""
+    odds_sport = SPORT_TO_ODDS_KEY.get(sport, "basketball_nba")
+    url = f"https://api.the-odds-api.com/v4/sports/{odds_sport}/odds"
+    data, status = odds_api_get(
+        url,
         {
             "regions": "us",
             "markets": "spreads,totals",
             "oddsFormat": "american",
-            "bookmakers": "pinnacle,draftkings,fanduel",
         },
     )
     if not isinstance(data, list):
         return [], status
 
     games: List[Dict[str, Any]] = []
-    for ev in data:
-        ev_id = safe_str(ev.get("id"))
-        home = safe_str(ev.get("home_team"))
-        away = safe_str(ev.get("away_team"))
-        commence = safe_str(ev.get("commence_time"))
-        if not ev_id or not home or not away:
-            continue
+    for ev in data[:16]:
+        home = ev.get("home_team", "")
+        away = ev.get("away_team", "")
+        eid = ev.get("id", "")
+        commence = ev.get("commence_time", "")
+        spread_home: Optional[float] = None
+        total_line: Optional[float] = None
 
-        spread_val: Optional[float] = None
-        total_val: Optional[float] = None
-        books = ev.get("bookmakers") or []
-        preferred = ["pinnacle", "draftkings", "fanduel"]
-        ordered = sorted(
+        # Prefer Pinnacle -> DraftKings -> FanDuel -> first book
+        books = ev.get("bookmakers", []) or []
+        books_sorted = sorted(
             books,
-            key=lambda b: preferred.index(b.get("key")) if b.get("key") in preferred else 99,
+            key=lambda b: SHARP_PRIORITY.index(b.get("key", ""))
+            if b.get("key", "") in SHARP_PRIORITY
+            else 99,
         )
-        for bk in ordered:
-            for mk in bk.get("markets") or []:
+        for bk in books_sorted:
+            for mk in bk.get("markets", []) or []:
                 mkey = mk.get("key")
-                if mkey == "spreads" and spread_val is None:
-                    for oc in mk.get("outcomes") or []:
-                        if safe_str(oc.get("name")) == home and oc.get("point") is not None:
-                            spread_val = safe_float(oc.get("point"))
+                if mkey == "spreads" and spread_home is None:
+                    for out in mk.get("outcomes", []) or []:
+                        if out.get("name") == home and out.get("point") is not None:
+                            spread_home = float(out["point"])
+                elif mkey == "totals" and total_line is None:
+                    for out in mk.get("outcomes", []) or []:
+                        if out.get("point") is not None:
+                            total_line = float(out["point"])
                             break
-                elif mkey == "totals" and total_val is None:
-                    for oc in mk.get("outcomes") or []:
-                        if oc.get("point") is not None:
-                            total_val = safe_float(oc.get("point"))
-                            break
-            if spread_val is not None and total_val is not None:
-                break
 
-        time_label = fmt_time_local(commence)
         games.append(
             {
-                "event_id": ev_id,
-                "home_team": home,
-                "away_team": away,
-                "commence_time": commence,
-                "home_spread": spread_val if spread_val is not None else 0.0,
-                "total": total_val if total_val is not None else (45.5 if sport == "NFL" else 225.5),
-                "has_spread": spread_val is not None,
-                "has_total": total_val is not None,
-                "display": f"{away} @ {home} ({time_label})",
+                "event_id": eid,
+                "sport": sport,
+                "home": home,
+                "away": away,
+                "home_abbr": short_team(home),
+                "away_abbr": short_team(away),
+                "label": f"{away} @ {home}",
+                "pill": format_matchup_pill(away, home, commence),
+                "commence": commence,
+                "spread_home": spread_home,
+                "total": total_line,
             }
         )
-    games.sort(key=lambda g: g.get("commence_time", ""))
     return games, status
 
 
-@st.cache_data(ttl=180, show_spinner=False)
-def fetch_odds_props(
-    sport: str, event_id: str, market_key: str, player_name: str
-) -> Tuple[Dict[str, Any], str]:
-    empty = {
-        "anchor_tier": "Tier 3 (Missing)",
-        "anchor_source": "Missing",
-        "line": None,
-        "over_odds": None,
-        "under_odds": None,
-        "book_offers": [],
-        "line_mismatch": False,
-        "mismatch_note": "",
-    }
-    if not event_id or not market_key or not player_name:
-        return empty, "Ready"
-
-    sport_key = "americanfootball_nfl" if sport == "NFL" else "basketball_nba"
-    data, status = _odds_api_get(
-        f"/sports/{sport_key}/events/{event_id}/odds",
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_event_props(sport: str, event_id: str, markets: Tuple[str, ...]) -> Tuple[List[Dict[str, Any]], str]:
+    """Fetch player prop markets for one game from The Odds API."""
+    if not event_id or not markets:
+        return [], "Missing"
+    odds_sport = SPORT_TO_ODDS_KEY.get(sport, "basketball_nba")
+    url = f"https://api.the-odds-api.com/v4/sports/{odds_sport}/events/{event_id}/odds"
+    data, status = odds_api_get(
+        url,
         {
             "regions": "us,eu",
-            "markets": market_key,
+            "markets": ",".join(markets),
             "oddsFormat": "american",
+            "bookmakers": "pinnacle,draftkings,fanduel,betmgm,williamhill_us,caesars,espnbet",
         },
     )
     if not isinstance(data, dict):
-        return empty, status
-
-    target = norm_name(player_name)
-    offers: List[Dict[str, Any]] = []
-    for bk in data.get("bookmakers") or []:
-        bkey = safe_str(bk.get("key")).lower()
-        btitle = safe_str(bk.get("title")) or bkey.title()
-        for mk in bk.get("markets") or []:
-            if mk.get("key") != market_key:
-                continue
-            by_point: Dict[float, Dict[str, Any]] = {}
-            for oc in mk.get("outcomes") or []:
-                desc = norm_name(safe_str(oc.get("description")))
-                if not desc:
-                    continue
-                if target not in desc and desc not in target:
-                    # Last-name fallback check if unique enough
-                    parts = [p for p in re.split(r"\s+", player_name.lower()) if len(p) > 2]
-                    if not (len(parts) >= 2 and norm_name(parts[-1]) in desc and norm_name(parts[0][:3]) in desc):
-                        continue
-                pt = oc.get("point")
-                price = parse_american_odds(oc.get("price"))
-                side = safe_str(oc.get("name")).lower()
-                if pt is None or price is None or side not in ("over", "under"):
-                    continue
-                pt_f = round(float(pt), 2)
-                row = by_point.setdefault(
-                    pt_f, {"book_key": bkey, "book_title": btitle, "line": pt_f, "over": None, "under": None}
-                )
-                row[side] = price
-            for row in by_point.values():
-                if row["over"] is not None and row["under"] is not None:
-                    offers.append(row)
-
-    if not offers:
-        return empty, status
-
-    lines = sorted({o["line"] for o in offers})
-    line_mismatch = len(lines) > 1 and (max(lines) - min(lines)) >= 1.0
-    mismatch_note = f"Books disagree on line ({', '.join(str(x) for x in lines[:5])})." if line_mismatch else ""
-
-    # Tier 1: Pinnacle exact two-way
-    pin = [o for o in offers if "pinnacle" in o["book_key"]]
-    if pin:
-        chosen = pin[0]
-        return {
-            "anchor_tier": "Tier 1 (Pinnacle)",
-            "anchor_source": "Pinnacle (The Odds API)",
-            "line": chosen["line"],
-            "over_odds": chosen["over"],
-            "under_odds": chosen["under"],
-            "book_offers": offers,
-            "line_mismatch": line_mismatch,
-            "mismatch_note": mismatch_note,
-        }, status
-
-    # Tier 2: Consensus DK/FD or 2+ books on the most common line
-    line_counts: Dict[float, int] = {}
-    for o in offers:
-        line_counts[o["line"]] = line_counts.get(o["line"], 0) + 1
-    best_line = max(line_counts.items(), key=lambda kv: kv[1])[0]
-    same_line = [o for o in offers if o["line"] == best_line]
-    dk_fd = [o for o in same_line if o["book_key"] in ("draftkings", "fanduel")]
-    use_books = dk_fd if len(dk_fd) >= 2 else same_line
-
-    if len(use_books) >= 2:
-        fair_overs = []
-        for o in use_books:
-            fo, _ = power_devig(o["over"], o["under"])
-            if fo is not None:
-                fair_overs.append(fo)
-        avg_fo = sum(fair_overs) / len(fair_overs) if fair_overs else 0.5
-        avg_fu = 1.0 - avg_fo
-        book_names = ", ".join(sorted({o["book_title"] for o in use_books})[:3])
-        return {
-            "anchor_tier": "Tier 2 (DK + FD / 2+ books backup)",
-            "anchor_source": f"Consensus ({book_names})",
-            "line": best_line,
-            "over_odds": parse_american_odds(prob_to_american(avg_fo)),
-            "under_odds": parse_american_odds(prob_to_american(avg_fu)),
-            "book_offers": offers,
-            "line_mismatch": line_mismatch,
-            "mismatch_note": mismatch_note,
-        }, status
-
-    # Single non-Pinnacle book (still useful to snap line and show as Tier 2 backup)
-    chosen = use_books[0]
-    return {
-        "anchor_tier": "Tier 2 (DK + FD / 2+ books backup)",
-        "anchor_source": f"{chosen['book_title']} (single book backup)",
-        "line": chosen["line"],
-        "over_odds": chosen["over"],
-        "under_odds": chosen["under"],
-        "book_offers": offers,
-        "line_mismatch": line_mismatch,
-        "mismatch_note": mismatch_note,
-    }, status
-
-
-@st.cache_data(ttl=240, show_spinner=False)
-def fetch_sgo_props(sport: str, player_name: str, stat_label: str) -> Tuple[List[Dict[str, Any]], str]:
-    league = "NFL" if sport == "NFL" else "NBA"
-    data, status = _sgo_get("/events", {"leagueID": league, "oddsAvailable": "true", "limit": 15})
-    if not isinstance(data, dict):
-        return [], status
-    events = data.get("data") or []
-    if not isinstance(events, list):
         return [], status
 
-    stat_tokens = {
-        "Points": ["points"],
-        "Rebounds": ["rebounds"],
-        "Assists": ["assists"],
-        "3-Pointers Made": ["threepointers", "3pt", "threes"],
-        "Points + Rebounds + Assists": ["pointsreboundsassists", "pra"],
-        "Steals": ["steals"],
-        "Blocks": ["blocks"],
-        "Pass Attempts": ["passingattempts", "passattempts"],
-        "Passing Yards": ["passingyards", "passyards"],
-        "Pass TDs": ["passingtouchdowns", "passtd"],
-        "Carries": ["rushingattempts", "rushattempts"],
-        "Rushing Yards": ["rushingyards", "rushyards"],
-        "Receptions": ["receptions"],
-        "Receiving Yards": ["receivingyards", "recyards"],
-    }.get(stat_label, [norm_name(stat_label)])
-
-    target = norm_name(player_name)
-    matches: List[Dict[str, Any]] = []
-    for ev in events:
-        odds_map = ev.get("odds") or {}
-        if not isinstance(odds_map, dict):
-            continue
-        for _, item in odds_map.items():
-            if not isinstance(item, dict):
-                continue
-            pname = norm_name(safe_str(item.get("playerID") or item.get("marketName")))
-            stat_id = norm_name(safe_str(item.get("statID") or item.get("marketName")))
-            if target and target not in pname:
-                continue
-            if not any(tok in stat_id for tok in stat_tokens):
-                continue
-            by_book = item.get("byBookmaker") or {}
-            if not isinstance(by_book, dict):
-                continue
-            for bk_name in ("prizepicks", "underdog", "pinnacle", "draftkings", "fanduel"):
-                bk = by_book.get(bk_name)
-                if not isinstance(bk, dict):
-                    continue
-                line_val = bk.get("overUnder") or bk.get("spread")
-                if line_val is None:
-                    continue
-                try:
-                    lf = float(line_val)
-                except Exception:
-                    continue
-                matches.append(
-                    {
-                        "source": bk_name.title(),
-                        "line": round(lf, 2),
-                        "odds": parse_american_odds(bk.get("odds")),
-                    }
-                )
-    return matches, status
-
-
-@st.cache_data(ttl=180, show_spinner=False)
-def fetch_kalshi_markets(search_term: str = "") -> Tuple[List[Dict[str, Any]], str]:
-    try:
-        resp = requests.get(
-            "https://api.elections.kalshi.com/trade-api/v2/markets",
-            params={"status": "open", "limit": 200},
-            timeout=10,
-        )
-        if resp.status_code != 200:
-            return [], f"HTTP {resp.status_code}"
-        raw = (resp.json() or {}).get("markets") or []
-    except Exception:
-        return [], "Unavailable"
-
-    needle = (search_term or "").strip().lower()
-    rows: List[Dict[str, Any]] = []
-    for m in raw:
-        ticker = safe_str(m.get("ticker"))
-        if not ticker or "KXMVE" in ticker.upper():
-            continue
-        yes_ask = m.get("yes_ask")
-        no_ask = m.get("no_ask")
-        vol = safe_float(m.get("volume"), 0.0)
-        if yes_ask is None and no_ask is None:
-            continue
-        if vol <= 0:
-            continue
-        title = safe_str(m.get("title") or m.get("subtitle") or ticker)
-        if needle and needle not in title.lower() and needle not in ticker.lower():
-            continue
-        yes_p = (float(yes_ask) / 100.0) if yes_ask is not None else None
-        no_p = (float(no_ask) / 100.0) if no_ask is not None else None
-        rows.append(
-            {
-                "Ticker": ticker,
-                "Market": title,
-                "Yes Ask ($)": round(yes_p, 2) if yes_p is not None else None,
-                "No Ask ($)": round(no_p, 2) if no_p is not None else None,
-                "Volume": int(vol),
-            }
-        )
-    rows.sort(key=lambda r: r["Volume"], reverse=True)
-    return rows, "Loaded"
+    bookmakers = data.get("bookmakers", []) or []
+    return bookmakers, status
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def fetch_stadium_weather(home_team: str) -> Tuple[Optional[Dict[str, Any]], str]:
+def fetch_sgo_dfs_lines(sport: str) -> Tuple[List[Dict[str, Any]], str]:
+    """Fetch PrizePicks & Underdog lines from SportsGameOdds (rotating keys)."""
+    league = "NBA" if sport == "NBA" else "NFL"
+    url = "https://api.sportsgameodds.com/v2/events"
+    data, status = sgo_api_get(
+        url,
+        {
+            "leagueID": league,
+            "oddsAvailable": "true",
+            "limit": "15",
+        },
+    )
+    if not isinstance(data, dict):
+        return [], status
+    rows: List[Dict[str, Any]] = []
+    events = data.get("data", []) or []
+    for ev in events:
+        odds_map = ev.get("odds", {}) or {}
+        for oid, odata in odds_map.items():
+            by_book = odata.get("byBookmaker", {}) or {}
+            pp = by_book.get("prizepicks")
+            ud = by_book.get("underdog")
+            if not (pp or ud):
+                continue
+            stat_id = str(odata.get("statID", ""))
+            player_name = str(odata.get("playerName") or odata.get("marketName") or "")
+            side_id = str(odata.get("sideID", "")).lower()
+            line_val = None
+            if pp and pp.get("overUnder") is not None:
+                try:
+                    line_val = float(pp.get("overUnder"))
+                except Exception:
+                    pass
+            elif ud and ud.get("overUnder") is not None:
+                try:
+                    line_val = float(ud.get("overUnder"))
+                except Exception:
+                    pass
+            if line_val is not None and player_name:
+                rows.append(
+                    {
+                        "player": player_name,
+                        "player_norm": normalize_name(player_name),
+                        "stat": stat_id,
+                        "side": side_id,
+                        "line": line_val,
+                        "has_pp": bool(pp),
+                        "has_ud": bool(ud),
+                        "pp_odds": pp.get("odds") if isinstance(pp, dict) else None,
+                        "ud_odds": ud.get("odds") if isinstance(ud, dict) else None,
+                    }
+                )
+    return rows, status
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def fetch_kalshi_markets(sport: str) -> Tuple[List[Dict[str, Any]], str]:
+    """Fetch Kalshi public markets, strictly dropping KXMVE combos, empty asks, and zero-volume rows."""
+    prefix = "KXNBA" if sport == "NBA" else "KXNFL"
+    url = "https://api.elections.kalshi.com/trade-api/v2/markets"
+    try:
+        r = requests.get(url, params={"status": "open", "limit": 200}, timeout=10)
+        if r.status_code != 200:
+            return [], f"Error {r.status_code}"
+        raw = r.json().get("markets", []) or []
+    except Exception:
+        return [], "Missing"
+
+    cleaned: List[Dict[str, Any]] = []
+    for m in raw:
+        ticker = str(m.get("ticker", "") or "").upper()
+        if not ticker or "KXMVE" in ticker:
+            continue
+        title = str(m.get("title", "") or "")
+        # Filter to relevant sport ticker or keywords
+        if prefix not in ticker and sport not in ticker and sport.lower() not in title.lower():
+            continue
+        yes_ask = m.get("yes_ask")
+        no_ask = m.get("no_ask")
+        volume = m.get("volume")
+        if yes_ask is None and no_ask is None:
+            continue
+        if (yes_ask is not None and yes_ask <= 0) and (no_ask is not None and no_ask <= 0):
+            continue
+        if volume is not None:
+            try:
+                if float(volume) <= 0:
+                    continue
+            except Exception:
+                continue
+        cleaned.append(
+            {
+                "ticker": ticker,
+                "title": title,
+                "title_norm": normalize_name(title),
+                "yes_ask": float(yes_ask) if yes_ask is not None else None,
+                "no_ask": float(no_ask) if no_ask is not None else None,
+                "volume": volume,
+            }
+        )
+    return cleaned, "Ready" if len(raw) >= 0 else "Missing"
+
+
+def match_kalshi_price(
+    kalshi_markets: List[Dict[str, Any]],
+    player: str,
+    line: float,
+    side: str,
+) -> Optional[float]:
+    """Best-effort strict match for a player's Kalshi contract ask in cents."""
+    pnorm = normalize_name(player)
+    if not pnorm or not kalshi_markets:
+        return None
+    parts = pnorm.split()
+    last = parts[-1] if parts else pnorm
+    line_str = f"{line:.1f}".rstrip("0").rstrip(".")
+    for m in kalshi_markets:
+        tnorm = m.get("title_norm", "")
+        if last in tnorm and (line_str in m.get("title", "") or str(line) in m.get("title", "")):
+            if side.lower() == "over" and m.get("yes_ask") and m["yes_ask"] > 0:
+                return float(m["yes_ask"])
+            if side.lower() == "under" and m.get("no_ask") and m["no_ask"] > 0:
+                return float(m["no_ask"])
+    return None
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_stadium_wind(home_team: str) -> Tuple[Optional[float], bool, str]:
+    """Fetch live NFL outdoor stadium wind from Open-Meteo (no key needed)."""
     info = NFL_STADIUMS.get(home_team)
     if not info:
-        return None, "Ready"
+        return None, False, "Missing"
     lat, lon, is_dome = info
     if is_dome:
-        return {"wind_mph": 0.0, "temp_f": 72.0, "dome": True}, "Loaded (Dome)"
+        return 0.0, True, "Dome (0 mph)"
     try:
-        resp = requests.get(
+        r = requests.get(
             "https://api.open-meteo.com/v1/forecast",
             params={
                 "latitude": lat,
                 "longitude": lon,
-                "current": "temperature_2m,wind_speed_10m",
-                "temperature_unit": "fahrenheit",
+                "current": "wind_speed_10m",
                 "wind_speed_unit": "mph",
             },
-            timeout=10,
+            timeout=8,
         )
-        if resp.status_code != 200:
-            return None, f"HTTP {resp.status_code}"
-        cur = (resp.json() or {}).get("current") or {}
-        return {
-            "wind_mph": safe_float(cur.get("wind_speed_10m"), 0.0),
-            "temp_f": safe_float(cur.get("temperature_2m"), 60.0),
-            "dome": False,
-        }, "Loaded"
+        if r.status_code == 200:
+            ws = r.json().get("current", {}).get("wind_speed_10m")
+            if ws is not None:
+                return float(ws), False, f"Loaded ({float(ws):.1f} mph)"
     except Exception:
-        return None, "Unavailable"
-
-
-@st.cache_data(ttl=300, show_spinner=False)
-def fetch_espn_scoreboard(sport: str) -> Tuple[List[Dict[str, Any]], str]:
-    path = "football/nfl" if sport == "NFL" else "basketball/nba"
-    try:
-        resp = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{path}/scoreboard", timeout=10)
-        if resp.status_code != 200:
-            return [], f"HTTP {resp.status_code}"
-        events = (resp.json() or {}).get("events") or []
-    except Exception:
-        return [], "Unavailable"
-
-    rows: List[Dict[str, Any]] = []
-    for ev in events:
-        name = safe_str(ev.get("name"))
-        status = safe_str(((ev.get("status") or {}).get("type") or {}).get("shortDetail"))
-        comps = (ev.get("competitions") or [{}])[0].get("competitors") or []
-        score_str = " vs ".join(
-            f"{safe_str((c.get('team') or {}).get('abbreviation'))} {safe_str(c.get('score'))}".strip()
-            for c in comps
-        )
-        rows.append({"Matchup": name, "Score": score_str, "Status": status})
-    return rows, "Loaded"
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def fetch_espn_injuries(sport: str) -> Tuple[List[Dict[str, Any]], str]:
-    path = "football/nfl" if sport == "NFL" else "basketball/nba"
-    try:
-        resp = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{path}/injuries", timeout=10)
-        if resp.status_code != 200:
-            return [], f"HTTP {resp.status_code}"
-        teams = (resp.json() or {}).get("injuries") or []
-    except Exception:
-        return [], "Unavailable"
-
-    rows: List[Dict[str, Any]] = []
-    for team in teams:
-        tname = safe_str(team.get("displayName") or (team.get("team") or {}).get("displayName"))
-        for inj in team.get("injuries") or []:
-            ath = inj.get("athlete") or {}
-            rows.append(
-                {
-                    "Team": tname,
-                    "Player": safe_str(ath.get("displayName")),
-                    "Status": safe_str(inj.get("status")),
-                    "Note": safe_str(inj.get("shortComment") or inj.get("longComment"))[:120],
-                }
-            )
-    return rows, "Loaded"
+        pass
+    return None, False, "Missing"
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
-def fetch_sleeper_nfl_players() -> Tuple[Dict[str, Any], str]:
+def fetch_sleeper_nfl_players() -> Tuple[Dict[str, List[str]], str]:
+    """Cached daily Sleeper NFL skill-position players grouped by team abbreviation."""
     try:
-        resp = requests.get("https://api.sleeper.app/v1/players/nfl", timeout=18)
-        if resp.status_code != 200:
-            return {}, f"HTTP {resp.status_code}"
-        data = resp.json()
-        if isinstance(data, dict) and data:
-            return data, "Loaded"
-        return {}, "Empty"
+        r = requests.get("https://api.sleeper.app/v1/players/nfl", timeout=15)
+        if r.status_code != 200:
+            return {}, f"Error {r.status_code}"
+        raw = r.json() or {}
     except Exception:
-        return {}, "Unavailable"
+        return {}, "Missing"
 
-
-@st.cache_data(ttl=86400, show_spinner=False)
-def fetch_espn_team_map(sport: str) -> Dict[str, str]:
-    path = "football/nfl" if sport == "NFL" else "basketball/nba"
-    try:
-        resp = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{path}/teams", timeout=10)
-        if resp.status_code != 200:
-            return {}
-        data = resp.json() or {}
-        teams = (((data.get("sports") or [{}])[0].get("leagues") or [{}])[0].get("teams")) or []
-        out: Dict[str, str] = {}
-        for item in teams:
-            t = item.get("team") or {}
-            tid = safe_str(t.get("id"))
-            dname = safe_str(t.get("displayName"))
-            abbr = safe_str(t.get("abbreviation")).upper()
-            if tid and dname:
-                out[dname.lower()] = tid
-            if tid and abbr:
-                out[abbr.lower()] = tid
-        return out
-    except Exception:
-        return {}
-
-
-@st.cache_data(ttl=21600, show_spinner=False)
-def fetch_espn_roster(sport: str, team_name: str, team_abbr: str) -> List[Dict[str, str]]:
-    tmap = fetch_espn_team_map(sport)
-    tid = tmap.get(team_name.lower()) or tmap.get(team_abbr.lower())
-    if not tid:
-        # Try alias match (e.g., LA Clippers vs Los Angeles Clippers)
-        for k, v in tmap.items():
-            if team_name.lower().split()[-1] in k:
-                tid = v
-                break
-    if not tid:
-        return []
-    path = "football/nfl" if sport == "NFL" else "basketball/nba"
-    try:
-        resp = requests.get(
-            f"https://site.api.espn.com/apis/site/v2/sports/{path}/teams/{tid}/roster",
-            timeout=10,
-        )
-        if resp.status_code != 200:
-            return []
-        data = resp.json() or {}
-    except Exception:
-        return []
-
-    athletes_raw: List[Dict[str, Any]] = []
-    for entry in data.get("athletes") or []:
-        if "items" in entry and isinstance(entry["items"], list):
-            athletes_raw.extend(entry["items"])
-        else:
-            athletes_raw.append(entry)
-
-    allowed_nfl = {"QB", "RB", "WR", "TE"}
-    out: List[Dict[str, str]] = []
-    for ath in athletes_raw:
-        name = safe_str(ath.get("fullName") or ath.get("displayName"))
-        pos = safe_str((ath.get("position") or {}).get("abbreviation")).upper()
-        if not name:
+    by_team: Dict[str, List[str]] = {}
+    for _, p in raw.items():
+        if not isinstance(p, dict):
             continue
-        if sport == "NFL" and pos not in allowed_nfl:
+        pos = str(p.get("position", "") or "").upper()
+        team = str(p.get("team", "") or "").upper()
+        if not team or pos not in ("QB", "RB", "WR", "TE"):
             continue
-        out.append({"name": name, "team": team_abbr, "pos": pos or "—"})
-    return out
+        status = str(p.get("status", "") or "").lower()
+        if status and status not in ("active", "injured reserve", "ir", ""):
+            continue
+        full = str(p.get("full_name") or f"{p.get('first_name','')} {p.get('last_name','')}".strip())
+        if full:
+            by_team.setdefault(team, []).append(full)
 
-
-def get_matchup_players(sport: str, home_team: str, away_team: str) -> Tuple[List[str], str]:
-    """Return formatted player dropdown options filtered strictly to the 2 teams playing."""
-    abbr_map = NFL_TEAM_ABBR if sport == "NFL" else NBA_TEAM_ABBR
-    h_abbr = abbr_map.get(home_team, home_team[:3].upper())
-    a_abbr = abbr_map.get(away_team, away_team[:3].upper())
-    roster: List[Dict[str, str]] = []
-    source_note = "Missing"
-
-    if sport == "NFL":
-        players_db, sl_status = fetch_sleeper_nfl_players()
-        if players_db:
-            pos_order = {"QB": 0, "RB": 1, "WR": 2, "TE": 3}
-            target_abbrs = {a_abbr, h_abbr}
-            for p in players_db.values():
-                if not isinstance(p, dict):
-                    continue
-                if not p.get("active", True):
-                    continue
-                team = safe_str(p.get("team")).upper()
-                pos = safe_str(p.get("position")).upper()
-                if team not in target_abbrs or pos not in pos_order:
-                    continue
-                fname = safe_str(p.get("full_name")) or f"{safe_str(p.get('first_name'))} {safe_str(p.get('last_name'))}".strip()
-                if fname:
-                    roster.append({"name": fname, "team": team, "pos": pos})
-            roster.sort(key=lambda r: (0 if r["team"] == a_abbr else 1, pos_order.get(r["pos"], 9), r["name"]))
-            if roster:
-                source_note = "Sleeper NFL"
-        if not roster:
-            for tname, tabbr in ((away_team, a_abbr), (home_team, h_abbr)):
-                roster.extend(fetch_espn_roster("NFL", tname, tabbr))
-            if roster:
-                source_note = "ESPN Backup"
-    else:
-        for tname, tabbr in ((away_team, a_abbr), (home_team, h_abbr)):
-            roster.extend(fetch_espn_roster("NBA", tname, tabbr))
-        roster.sort(key=lambda r: (0 if r["team"] == a_abbr else 1, r["pos"], r["name"]))
-        if roster:
-            source_note = "ESPN NBA"
-
-    seen = set()
-    formatted: List[str] = []
-    for r in roster:
-        label = f"{r['name']} ({r['team']} · {r['pos']})"
-        if label not in seen:
-            seen.add(label)
-            formatted.append(label)
-    return formatted, source_note
+    for tm in by_team:
+        by_team[tm] = sorted(set(by_team[tm]))
+    return by_team, "Loaded" if by_team else "Missing"
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_player_baseline(sport: str, player_name: str, stat_label: str) -> Tuple[Optional[Dict[str, Any]], str]:
-    if not player_name:
-        return None, "Ready"
-    if sport == "NBA" and HAS_NBA_API:
-        try:
-            matches = nba_static_players.find_players_by_full_name(player_name)
-            if not matches:
-                return None, "Player not found"
-            pid = matches[0]["id"]
-            gl = playergamelog.PlayerGameLog(player_id=pid, timeout=10).get_data_frames()[0]
-            if gl is None or gl.empty:
-                return None, "No games found"
-            # Exclude injury-shortened exits (<8 min)
-            gl["MIN_F"] = pd.to_numeric(gl["MIN"], errors="coerce").fillna(0.0)
-            valid = gl[gl["MIN_F"] >= 8.0].copy()
-            if valid.empty:
-                return None, "No valid games"
-            col_map = {
-                "Points": "PTS",
-                "Rebounds": "REB",
-                "Assists": "AST",
-                "3-Pointers Made": "FG3M",
-                "Steals": "STL",
-                "Blocks": "BLK",
-            }
-            if stat_label == "Points + Rebounds + Assists":
-                vals = (
-                    pd.to_numeric(valid["PTS"], errors="coerce").fillna(0)
-                    + pd.to_numeric(valid["REB"], errors="coerce").fillna(0)
-                    + pd.to_numeric(valid["AST"], errors="coerce").fillna(0)
-                )
-            else:
-                col = col_map.get(stat_label)
-                if not col or col not in valid.columns:
-                    return None, "Stat unavailable"
-                vals = pd.to_numeric(valid[col], errors="coerce").fillna(0)
-            l10 = vals.head(10)
-            l10_min = valid["MIN_F"].head(10).mean()
-            szn_min = valid["MIN_F"].mean()
-            return {
-                "source": "nba_api",
-                "l10_avg": float(l10.mean()),
-                "szn_avg": float(vals.mean()),
-                "l10_min": float(l10_min),
-                "szn_min": float(szn_min),
-                "games": int(len(valid)),
-                "blend_proj": float(0.65 * l10.mean() + 0.35 * vals.mean()),
-            }, "Loaded"
-        except Exception:
-            return None, "Unavailable"
+def fetch_espn_teams(sport: str) -> Tuple[Dict[str, str], str]:
+    """Map team abbreviation -> ESPN team ID."""
+    path_sport, league = SPORT_TO_ESPN.get(sport, ("basketball", "nba"))
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{path_sport}/{league}/teams"
+    try:
+        r = requests.get(url, params={"limit": 50}, timeout=10)
+        if r.status_code != 200:
+            return {}, f"Error {r.status_code}"
+        items = r.json().get("sports", [{}])[0].get("leagues", [{}])[0].get("teams", [])
+    except Exception:
+        return {}, "Missing"
 
-    if sport == "NFL" and HAS_NFLREADPY:
-        try:
-            year = datetime.now().year
-            df = nflreadpy.load_player_stats([year]).to_pandas()
-            if df is None or df.empty:
-                return None, "No games found"
-            name_col = "player_display_name" if "player_display_name" in df.columns else "player_name"
-            sub = df[df[name_col].astype(str).str.lower() == player_name.lower()].copy()
-            if sub.empty:
-                return None, "Player not found"
-            col_map = {
-                "Pass Attempts": "attempts",
-                "Passing Yards": "passing_yards",
-                "Pass TDs": "passing_tds",
-                "Carries": "carries",
-                "Rushing Yards": "rushing_yards",
-                "Receptions": "receptions",
-                "Receiving Yards": "receiving_yards",
-            }
+    mapping: Dict[str, str] = {}
+    for item in items:
+        tm = item.get("team", {})
+        abbr = str(tm.get("abbreviation", "") or "").upper()
+        tid = str(tm.get("id", "") or "")
+        if abbr and tid:
+            mapping[abbr] = tid
+    return mapping, "Loaded" if mapping else "Missing"
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_espn_roster(sport: str, team_abbr: str) -> List[str]:
+    """Fetch active roster for one team from ESPN public API."""
+    teams_map, _ = fetch_espn_teams(sport)
+    tid = teams_map.get(team_abbr.upper())
+    if not tid:
+        # Handle slight ESPN abbr differences (e.g. WAS/WSH, NO/NO, UTA/UTAH)
+        alt_map = {"WAS": "WSH", "NOP": "NO", "UTA": "UTAH", "GSW": "GS", "SAS": "SA", "NYK": "NY"}
+        tid = teams_map.get(alt_map.get(team_abbr.upper(), ""), "")
+    if not tid:
+        return []
+    path_sport, league = SPORT_TO_ESPN.get(sport, ("basketball", "nba"))
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{path_sport}/{league}/teams/{tid}/roster"
+    try:
+        r = requests.get(url, timeout=10)
+        if r.status_code != 200:
+            return []
+        athletes = r.json().get("athletes", []) or []
+        names: List[str] = []
+        for entry in athletes:
+            if isinstance(entry, dict) and "items" in entry:
+                for sub in entry.get("items", []) or []:
+                    fn = sub.get("fullName") or sub.get("displayName")
+                    if fn:
+                        names.append(str(fn))
+            elif isinstance(entry, dict):
+                fn = entry.get("fullName") or entry.get("displayName")
+                if fn:
+                    names.append(str(fn))
+        return sorted(set(names))
+    except Exception:
+        return []
+
+
+def get_matchup_players(sport: str, away_team: str, home_team: str) -> List[str]:
+    """Strictly filter players to the two teams playing in the selected matchup."""
+    aw_ab = short_team(away_team)
+    hm_ab = short_team(home_team)
+    players: List[str] = []
+    if sport == "NFL":
+        sleeper_map, _ = fetch_sleeper_nfl_players()
+        players.extend(sleeper_map.get(aw_ab, []))
+        players.extend(sleeper_map.get(hm_ab, []))
+        if not players:
+            players.extend(fetch_espn_roster("NFL", aw_ab))
+            players.extend(fetch_espn_roster("NFL", hm_ab))
+    else:
+        players.extend(fetch_espn_roster("NBA", aw_ab))
+        players.extend(fetch_espn_roster("NBA", hm_ab))
+    return sorted(set(players))
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_nba_last10_avg(player_name: str, stat_label: str) -> Optional[Dict[str, float]]:
+    """Optional free NBA game logs via nba_api (excluding exits < 8 min)."""
+    if not HAS_NBA_API or not player_name:
+        return None
+    try:
+        matches = nba_static_players.find_players_by_full_name(player_name)
+        if not matches:
+            return None
+        pid = matches[0]["id"]
+        gl = playergamelog.PlayerGameLog(player_id=pid, timeout=10)
+        df = gl.get_data_frames()[0]
+        if df.empty:
+            return None
+        df["MIN_NUM"] = pd.to_numeric(df["MIN"], errors="coerce").fillna(0)
+        df = df[df["MIN_NUM"] >= 8.0]
+        if df.empty:
+            return None
+        last10 = df.head(10)
+        col_map = {
+            "Points": "PTS", "Rebounds": "REB", "Assists": "AST",
+            "Threes": "FG3M", "Blocks": "BLK", "Steals": "STL",
+        }
+        if stat_label == "PRA":
+            s10 = (last10["PTS"] + last10["REB"] + last10["AST"]).astype(float)
+            szn = (df["PTS"] + df["REB"] + df["AST"]).astype(float)
+        else:
             col = col_map.get(stat_label)
-            if not col or col not in sub.columns:
-                return None, "Stat unavailable"
-            sub = sub.sort_values(by="week", ascending=False)
-            vals = pd.to_numeric(sub[col], errors="coerce").fillna(0)
-            l10 = vals.head(10)
-            return {
-                "source": "nflreadpy",
-                "l10_avg": float(l10.mean()),
-                "szn_avg": float(vals.mean()),
-                "games": int(len(vals)),
-                "blend_proj": float(0.65 * l10.mean() + 0.35 * vals.mean()),
-            }, "Loaded"
-        except Exception:
-            return None, "Unavailable"
-
-    return None, "Optional log feed"
+            if not col or col not in df.columns:
+                return None
+            s10 = last10[col].astype(float)
+            szn = df[col].astype(float)
+        return {
+            "l10_mean": float(s10.mean()),
+            "l10_sd": float(s10.std()) if len(s10) > 1 else 0.0,
+            "szn_mean": float(szn.mean()),
+            "l10_min": float(last10["MIN_NUM"].mean()),
+            "szn_min": float(df["MIN_NUM"].mean()),
+            "games_l10": float(len(last10)),
+        }
+    except Exception:
+        return None
 
 
-# -----------------------------------------------------------------------------
-# Session state initialization
-# -----------------------------------------------------------------------------
-if "bet_log" not in st.session_state:
-    st.session_state["bet_log"] = pd.DataFrame(columns=LOG_COLUMNS)
-if "sgp_legs" not in st.session_state:
-    st.session_state["sgp_legs"] = []
-if "bankroll" not in st.session_state:
-    st.session_state["bankroll"] = 20.0
-if "std_stake" not in st.session_state:
-    st.session_state["std_stake"] = 0.50
-if "strong_stake" not in st.session_state:
-    st.session_state["strong_stake"] = 1.00
-if "daily_cap" not in st.session_state:
-    st.session_state["daily_cap"] = 2.50
-if "sizing_mode" not in st.session_state:
-    st.session_state["sizing_mode"] = "Tiered Dollar ($0.50 / $1.00)"
-if "last_active_game_key" not in st.session_state:
-    st.session_state["last_active_game_key"] = ""
-if "last_active_prop_key" not in st.session_state:
-    st.session_state["last_active_prop_key"] = ""
+# =============================================================================
+# BOARD PROP SCANNER (AGGREGATES LIVE ODDS API + KALSHI + DFS LINES)
+# =============================================================================
+
+@st.cache_data(ttl=900, show_spinner=False)
+def build_board_props(
+    sport: str,
+    games: Tuple[Tuple[str, str, str, str, str], ...],
+    selected_game_id: str,
+    stat_market_key: str,
+) -> Tuple[List[Dict[str, Any]], str, str]:
+    """
+    Scan live two-way player props from The Odds API, strip vig with Power Devig,
+    compare against Kalshi / PrizePicks / Underdog hurdles, and return ranked rows.
+    """
+    if not games:
+        return [], "Missing", dt.datetime.now().strftime("%b %d, %I:%M %p")
+
+    target_games = [g for g in games if g[0] == selected_game_id] if selected_game_id != "all" else list(games[:4])
+    if not target_games:
+        target_games = list(games[:4])
+
+    if stat_market_key != "all":
+        markets = (stat_market_key,)
+    else:
+        if sport == "NBA":
+            markets = (
+                "player_threes", "player_rebounds", "player_points_rebounds_assists",
+                "player_points", "player_assists",
+            )
+        else:
+            markets = (
+                "player_pass_yds", "player_rush_yds", "player_reception_yds",
+                "player_receptions",
+            )
+
+    kalshi_markets, _ = fetch_kalshi_markets(sport)
+    sgo_lines, _ = fetch_sgo_dfs_lines(sport)
+    sgo_by_player: Dict[str, List[Dict[str, Any]]] = {}
+    for row in sgo_lines:
+        sgo_by_player.setdefault(row["player_norm"], []).append(row)
+
+    # Group outcomes by (event_id, game_tag, player, market_key, line)
+    grouped: Dict[Tuple[str, str, str, str, float], Dict[str, Dict[str, Optional[float]]]] = {}
+    any_status = "Missing"
+
+    for eid, home, away, game_label, game_pill in target_games:
+        bookmakers, st_code = fetch_event_props(sport, eid, markets)
+        if st_code.startswith("Loaded"):
+            any_status = st_code
+        elif any_status == "Missing":
+            any_status = st_code
+
+        game_short = f"{short_team(away)} @ {short_team(home)}"
+        for bk in bookmakers:
+            bkey = str(bk.get("key", "")).lower()
+            for mk in bk.get("markets", []) or []:
+                mkey = str(mk.get("key", ""))
+                for out in mk.get("outcomes", []) or []:
+                    side = str(out.get("name", "")).strip().lower()
+                    if side not in ("over", "under"):
+                        continue
+                    player = str(out.get("description", "") or "").strip()
+                    point = out.get("point")
+                    price = out.get("price")
+                    if not player or point is None or price is None:
+                        continue
+                    try:
+                        line_f = float(point)
+                        odds_f = float(price)
+                    except Exception:
+                        continue
+                    gkey = (eid, game_short, player, mkey, line_f)
+                    grouped.setdefault(gkey, {})
+                    grouped[gkey].setdefault(bkey, {"over": None, "under": None})
+                    grouped[gkey][bkey][side] = odds_f
+
+    cards: List[Dict[str, Any]] = []
+    for (eid, game_short, player, mkey, line_f), books_dict in grouped.items():
+        # Build per-book two-way devigged Over %
+        source_rows: List[Dict[str, Any]] = []
+        over_probs: List[float] = []
+        pinnacle_over_p: Optional[float] = None
+        best_over_odds: Optional[float] = None
+        best_under_odds: Optional[float] = None
+        sharp_over_odds: Optional[float] = None
+        sharp_under_odds: Optional[float] = None
+
+        sorted_bks = sorted(
+            books_dict.keys(),
+            key=lambda k: SHARP_PRIORITY.index(k) if k in SHARP_PRIORITY else 99,
+        )
+        for bkey in sorted_bks:
+            ov = books_dict[bkey].get("over")
+            un = books_dict[bkey].get("under")
+            if ov is not None and (best_over_odds is None or ov > best_over_odds):
+                best_over_odds = ov
+            if un is not None and (best_under_odds is None or un > best_under_odds):
+                best_under_odds = un
+
+            if ov is not None and un is not None:
+                p_ov_raw = american_to_implied(ov)
+                p_un_raw = american_to_implied(un)
+                if p_ov_raw and p_un_raw:
+                    f_ov, _ = power_devig(p_ov_raw, p_un_raw)
+                    over_probs.append(f_ov)
+                    if bkey == "pinnacle":
+                        pinnacle_over_p = f_ov
+                        sharp_over_odds, sharp_under_odds = ov, un
+                    elif sharp_over_odds is None:
+                        sharp_over_odds, sharp_under_odds = ov, un
+                    source_rows.append(
+                        {
+                            "source": BOOKMAKER_LABELS.get(bkey, bkey.title()),
+                            "key": bkey,
+                            "over": ov,
+                            "under": un,
+                            "over_chance": f_ov,
+                        }
+                    )
+
+        if not over_probs:
+            continue
+
+        # Tier 1 Pinnacle if present, else consensus average across 2-way books
+        if pinnacle_over_p is not None:
+            true_over = pinnacle_over_p
+            anchor_tier = "Tier 1 (Pinnacle)"
+        else:
+            true_over = sum(over_probs) / len(over_probs)
+            anchor_tier = f"Tier 2 ({len(over_probs)} books)" if len(over_probs) >= 2 else "Tier 2 (1 book)"
+
+        true_under = 1.0 - true_over
+        spread_pp = (max(over_probs) - min(over_probs)) * 100.0 if len(over_probs) > 1 else 0.0
+        agreement = "High agreement" if spread_pp <= 4.0 else "Split line"
+
+        # Recommended stronger side for card headline
+        if true_under >= true_over:
+            best_side = "Under"
+            true_prob = true_under
+            opp_prob = true_over
+        else:
+            best_side = "Over"
+            true_prob = true_over
+            opp_prob = true_under
+
+        # Platform prices & EV comparisons (Kalshi, Underdog, PrizePicks)
+        stat_label = MARKET_TO_LABEL.get(mkey, mkey.replace("player_", "").replace("_", " ").title())
+        k_under_c = match_kalshi_price(kalshi_markets, player, line_f, "Under")
+        k_over_c = match_kalshi_price(kalshi_markets, player, line_f, "Over")
+
+        # Fallback estimate for display comparison only when Kalshi live match is absent:
+        # We clearly mark Kalshi as live vs "No match" — never invent fake Kalshi prices!
+        pnorm = normalize_name(player)
+        dfs_hits = sgo_by_player.get(pnorm, [])
+        has_pp = any(d["has_pp"] and abs(d["line"] - line_f) <= 0.5 for d in dfs_hits)
+        has_ud = any(d["has_ud"] and abs(d["line"] - line_f) <= 0.5 for d in dfs_hits)
+
+        app_rows: List[Dict[str, Any]] = []
+
+        def _add_app_row(app_name: str, side_lbl: str, price_txt: str, needs_p: float, true_p: float, is_live: bool = True) -> None:
+            ev_v = calc_ev_pct(true_p, needs_p)
+            app_rows.append(
+                {
+                    "app": app_name,
+                    "side": side_lbl,
+                    "label": f"{app_name} {side_lbl}",
+                    "price": price_txt,
+                    "needs": needs_p,
+                    "true": true_p,
+                    "ev": ev_v if ev_v is not None else -99.0,
+                    "is_live": is_live,
+                }
+            )
+
+        # Under rows
+        if k_under_c is not None:
+            _add_app_row("Kalshi", "Under", f"{int(round(k_under_c))}¢", kalshi_breakeven(k_under_c), true_under, True)
+        _add_app_row("Underdog", "Under", "Std (−122 eq)" if not has_ud else "Live", PLATFORM_HURDLES["Underdog"], true_under, has_ud)
+        _add_app_row("PrizePicks", "Under", "5-Flex (−119 eq)" if not has_pp else "Live", PLATFORM_HURDLES["PrizePicks"], true_under, has_pp)
+
+        # Over rows
+        if k_over_c is not None:
+            _add_app_row("Kalshi", "Over", f"{int(round(k_over_c))}¢", kalshi_breakeven(k_over_c), true_over, True)
+        _add_app_row("Underdog", "Over", "Std (−122 eq)" if not has_ud else "Live", PLATFORM_HURDLES["Underdog"], true_over, has_ud)
+        _add_app_row("PrizePicks", "Over", "5-Flex (−119 eq)" if not has_pp else "Live", PLATFORM_HURDLES["PrizePicks"], true_over, has_pp)
+
+        # Also include best sportsbook reference odds on the card headline if no Kalshi match
+        side_rows = [r for r in app_rows if r["side"] == best_side]
+        best_app_row = max(side_rows, key=lambda r: r["ev"]) if side_rows else None
+        best_ev = best_app_row["ev"] if best_app_row else 0.0
+        best_app_tag = (
+            f"{best_app_row['app']} {best_app_row['price']}"
+            if best_app_row and best_app_row["app"] == "Kalshi"
+            else f"{best_app_row['app']}"
+            if best_app_row
+            else "Sportsbooks"
+        )
+        if best_side == "Under" and sharp_under_odds is not None and not (best_app_row and best_app_row["app"] == "Kalshi"):
+            best_app_tag = f"{best_app_tag} · Ref {fmt_american(sharp_under_odds)}"
+        elif best_side == "Over" and sharp_over_odds is not None and not (best_app_row and best_app_row["app"] == "Kalshi"):
+            best_app_tag = f"{best_app_tag} · Ref {fmt_american(sharp_over_odds)}"
+
+        cards.append(
+            {
+                "event_id": eid,
+                "sport": sport,
+                "game_short": game_short,
+                "player": player,
+                "stat_key": mkey,
+                "stat_label": stat_label,
+                "line": line_f,
+                "side": best_side,
+                "true_prob": true_prob,
+                "true_over": true_over,
+                "true_under": true_under,
+                "opp_prob": opp_prob,
+                "best_ev": best_ev,
+                "best_app": best_app_row["app"] if best_app_row else "PrizePicks",
+                "best_app_tag": best_app_tag,
+                "kalshi_cents": k_under_c if best_side == "Under" else k_over_c,
+                "sharp_over_odds": sharp_over_odds,
+                "sharp_under_odds": sharp_under_odds,
+                "anchor_tier": anchor_tier,
+                "agreement": agreement,
+                "sources": source_rows,
+                "app_rows": app_rows,
+                "has_kalshi": (k_under_c is not None or k_over_c is not None),
+                "has_pp": has_pp,
+                "has_ud": has_ud,
+            }
+        )
+
+    pulled_at = dt.datetime.now().strftime("%b %d, %I:%M %p").replace(" 0", " ")
+    return cards, any_status, pulled_at
 
 
-# -----------------------------------------------------------------------------
-# Fetch status snapshot for top header pill
-# -----------------------------------------------------------------------------
-odds_keys_n = len(get_secret_list("ODDS_API_KEY", 3))
-sgo_keys_n = len(get_secret_list("SPORTSGAMEODDS_KEY", 2))
-sleeper_db_check, sleeper_status = fetch_sleeper_nfl_players()
-kalshi_check, kalshi_status = fetch_kalshi_markets("")
-espn_check, espn_status = fetch_espn_scoreboard("NBA")
-wx_check, wx_status = fetch_stadium_weather("Baltimore Ravens")
+# =============================================================================
+# SESSION STATE INITIALIZATION
+# =============================================================================
 
-feeds_status = [
-    ("The Odds API (Pinnacle/DK/FD)", f"Ready ({odds_keys_n}/3 keys)" if odds_keys_n else "No key saved", odds_keys_n > 0),
-    ("SportsGameOdds (PP/Underdog)", f"Ready ({sgo_keys_n}/2 keys)" if sgo_keys_n else "No key saved", sgo_keys_n > 0),
-    ("Kalshi Public API", kalshi_status, kalshi_status.startswith("Loaded")),
-    ("Open-Meteo Stadium Wind", wx_status, wx_status.startswith("Loaded")),
-    ("ESPN Scoreboards & Rosters", espn_status, espn_status.startswith("Loaded")),
-    ("Sleeper NFL Rosters", sleeper_status, sleeper_status.startswith("Loaded")),
-]
-live_count = sum(1 for _, _, ok in feeds_status if ok)
-pill_cls = "" if live_count == 6 else "warn"
+def init_state() -> None:
+    defaults: Dict[str, Any] = {
+        "sport": "NBA",
+        "active_tab": "Board",
+        "board_game_pill": "All games",
+        "board_platform": "All apps",
+        "board_stat": "All stats",
+        "board_sort": "True probability",
+        "board_search": "",
+        "odds_pulled_at": None,
+        "prefill_pick": None,
+        "results_picks": [],
+        "bet_log": pd.DataFrame(columns=DEFAULT_LOG_COLUMNS),
+        # Bankroll defaults tailored to user
+        "bankroll_total": 20.0,
+        "stake_standard": 0.50,
+        "stake_strong": 1.00,
+        "daily_cap": 2.50,
+        "sizing_mode": "Tiered Dollars ($0.50 / $1.00)",
+        "last_matchup_key": "",
+        "last_sport": "NBA",
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
 
-st.markdown(
-    f"""
-    <div class="top-bar">
-      <div class="brand-wrap">
-        <span class="brand-title">Prop Analyst</span>
-        <span class="version-badge">v2.3</span>
-      </div>
-      <span class="feed-pill {pill_cls}">
-        <span class="feed-dot"></span>{live_count}/6 Feeds Live
-      </span>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
 
-with st.expander(f"Feed details ({live_count}/6 live)", expanded=False):
-    for label, status_txt, ok in feeds_status:
-        badge_cls = "badge-ok" if ok else ("badge-warn" if "Limit" in status_txt else "badge-off")
+# =============================================================================
+# TOP HEADER & FEED STATUS BADGE
+# =============================================================================
+
+def render_top_header(games_status: str, kalshi_status: str, sgo_status: str, espn_status: str) -> None:
+    col_brand, col_badge, col_sport = st.columns([4.6, 2.2, 2.6], vertical_alignment="center")
+    with col_brand:
         st.markdown(
-            f'<div class="feed-row"><span>{label}</span><span class="{badge_cls}">{status_txt}</span></div>',
+            f'<div class="brand-title">Prop Analyst<span class="brand-sub">v{APP_VERSION}</span></div>',
             unsafe_allow_html=True,
         )
-    logs_txt = (
-        f"NFL logs: {'Ready' if HAS_NFLREADPY else 'Missing'} · "
-        f"NBA logs: {'Ready' if HAS_NBA_API else 'Missing'}"
-    )
-    st.caption(logs_txt)
+
+    # Count active live feeds out of 6
+    odds_ok = bool(get_odds_api_keys())
+    sgo_ok = bool(get_sgo_keys())
+    kalshi_ok = kalshi_status in ("Ready", "Loaded")
+    espn_ok = espn_status == "Loaded"
+    meteo_ok = True  # public, no key
+    sleeper_ok = True  # public, no key
+    live_count = sum([odds_ok, sgo_ok, kalshi_ok, meteo_ok, espn_ok, sleeper_ok])
+
+    with col_badge:
+        pill_cls = "feed-pill" if live_count >= 5 else "feed-pill-warn"
+        st.markdown(
+            f'<div style="text-align:right;"><span class="{pill_cls}">{live_count}/6 Live</span></div>',
+            unsafe_allow_html=True,
+        )
+
+    with col_sport:
+        sc1, sc2 = st.columns(2, gap="small")
+        cur_sport = st.session_state["sport"]
+        with sc1:
+            if st.button("NFL", type="primary" if cur_sport == "NFL" else "secondary", use_container_width=True, key="hdr_nfl"):
+                if cur_sport != "NFL":
+                    st.session_state["sport"] = "NFL"
+                    st.session_state["board_game_pill"] = "All games"
+                    st.session_state["board_stat"] = "All stats"
+                    st.rerun()
+        with sc2:
+            if st.button("NBA", type="primary" if cur_sport == "NBA" else "secondary", use_container_width=True, key="hdr_nba"):
+                if cur_sport != "NBA":
+                    st.session_state["sport"] = "NBA"
+                    st.session_state["board_game_pill"] = "All games"
+                    st.session_state["board_stat"] = "All stats"
+                    st.rerun()
+
+    with st.expander("Live data feed status", expanded=False):
+        c1, c2, c3 = st.columns(3)
+        c1.write(f"**The Odds API:** {games_status if odds_ok else 'Missing key'} ({len(get_odds_api_keys())}/3 keys)")
+        c1.write(f"**SportsGameOdds:** {sgo_status if sgo_ok else 'Missing key'} ({len(get_sgo_keys())}/2 keys)")
+        c2.write(f"**Kalshi Public:** {kalshi_status}")
+        c2.write("**Open-Meteo Weather:** Ready (public)")
+        c3.write(f"**ESPN Rosters/Status:** {espn_status}")
+        c3.write(f"**Sleeper NFL:** Ready (daily cache) · Logs: {'NFL' if HAS_NFLREADPY else '—'}/{'NBA' if HAS_NBA_API else '—'}")
 
 
-# -----------------------------------------------------------------------------
-# Navigation tabs
-# -----------------------------------------------------------------------------
-tab_slip, tab_sgp, tab_feed, tab_log = st.tabs(["Slip", "Slate & SGP", "Live Feed", "Log"])
+def render_nav_tabs() -> None:
+    tabs = ["Board", "Slip", "Results", "Log"]
+    cols = st.columns(4, gap="small")
+    active = st.session_state["active_tab"]
+    for i, tname in enumerate(tabs):
+        with cols[i]:
+            wrap = "nav-active" if active == tname else "nav-inactive"
+            st.markdown(f'<div class="{wrap}">', unsafe_allow_html=True)
+            badge = f" ({len(st.session_state['results_picks'])})" if tname == "Results" and st.session_state["results_picks"] else ""
+            if st.button(f"{tname}{badge}", use_container_width=True, key=f"nav_{tname}"):
+                st.session_state["active_tab"] = tname
+                st.rerun()
+            st.markdown("</div>", unsafe_allow_html=True)
 
 
 # =============================================================================
-# TAB 1: SLIP
+# TAB 1: BOARD (PROPHQ-STYLE LIVE RANKED PROP SCANNER)
 # =============================================================================
-with tab_slip:
-    sport = st.selectbox("Sport", ["NBA", "NFL"], index=0, key="sel_sport")
-    stat_pairs = NBA_STATS if sport == "NBA" else NFL_STATS
-    stat_labels = [p[0] for p in stat_pairs]
-    stat_map = dict(stat_pairs)
 
-    games, games_status = fetch_odds_games(sport)
-    matchup_options = [g["display"] for g in games] + ["Enter matchup manually"]
-    matchup_choice = st.selectbox(
-        "Matchup",
-        matchup_options,
-        index=0,
-        key=f"sel_matchup_{sport}",
-        help="Live matchups auto-fill spread, total, and home team in Step 3.",
+def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
+    sport = st.session_state["sport"]
+    game_tuple = tuple(
+        (g["event_id"], g["home"], g["away"], g["label"], g["pill"]) for g in games
     )
 
-    selected_game: Optional[Dict[str, Any]] = None
-    if matchup_choice != "Enter matchup manually":
-        for g in games:
-            if g["display"] == matchup_choice:
-                selected_game = g
+    # Freshness banner + lime Refresh odds button
+    pulled_str = st.session_state.get("odds_pulled_at")
+    fb_col1, fb_col2 = st.columns([3.2, 1.3], vertical_alignment="center")
+    with fb_col1:
+        if pulled_str:
+            st.markdown(
+                f'<div class="fresh-banner">Odds pulled {html.escape(pulled_str)} · refresh before betting</div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                '<div class="fresh-banner">Ready to pull live sharp odds · tap Refresh odds before betting</div>',
+                unsafe_allow_html=True,
+            )
+    with fb_col2:
+        if st.button("Refresh odds", type="primary", use_container_width=True, key="btn_refresh_odds"):
+            fetch_upcoming_games.clear()
+            fetch_event_props.clear()
+            fetch_kalshi_markets.clear()
+            fetch_sgo_dfs_lines.clear()
+            build_board_props.clear()
+            st.session_state["odds_pulled_at"] = dt.datetime.now().strftime("%b %d, %I:%M %p").replace(" 0", " ")
+            st.rerun()
+
+    # Row 1 — Games pill bar
+    game_pills = ["All games"] + [g["pill"] for g in games]
+    if st.session_state["board_game_pill"] not in game_pills:
+        st.session_state["board_game_pill"] = "All games"
+    sel_game_pill = pills_selector("Games", game_pills, st.session_state["board_game_pill"], key=f"pill_games_{sport}")
+    st.session_state["board_game_pill"] = sel_game_pill
+
+    sel_game_id = "all"
+    for g in games:
+        if g["pill"] == sel_game_pill:
+            sel_game_id = g["event_id"]
+            break
+
+    # Row 2 — Platform pill bar
+    plat_opts = ["All apps", "Kalshi", "PrizePicks", "Underdog"]
+    sel_plat = pills_selector("Platform", plat_opts, st.session_state["board_platform"], key="pill_platform")
+    st.session_state["board_platform"] = sel_plat
+
+    # Row 3 — Stat pill bar
+    stat_pairs = NBA_STAT_CHIPS if sport == "NBA" else NFL_STAT_CHIPS
+    stat_labels = [lbl for lbl, _ in stat_pairs]
+    if st.session_state["board_stat"] not in stat_labels:
+        st.session_state["board_stat"] = "All stats"
+    sel_stat_lbl = pills_selector("Stat", stat_labels, st.session_state["board_stat"], key=f"pill_stats_{sport}")
+    st.session_state["board_stat"] = sel_stat_lbl
+    sel_stat_key = dict(stat_pairs).get(sel_stat_lbl, "all")
+
+    # Row 4 — Sort / Filter pill bar
+    sort_opts = ["True probability", "Best EV", "+EV only"]
+    sel_sort = pills_selector("Sort", sort_opts, st.session_state["board_sort"], key="pill_sort")
+    st.session_state["board_sort"] = sel_sort
+
+    # Search box
+    search_q = st.text_input(
+        "Search players",
+        value=st.session_state["board_search"],
+        placeholder="Search players",
+        label_visibility="collapsed",
+        key="board_search_input",
+    )
+    st.session_state["board_search"] = search_q
+
+    # Load live board props (no fake fallback props!)
+    cards, board_status, pulled_at = build_board_props(sport, game_tuple, sel_game_id, sel_stat_key)
+    if pulled_at and not st.session_state.get("odds_pulled_at"):
+        st.session_state["odds_pulled_at"] = pulled_at
+
+    # Filter by platform
+    filtered: List[Dict[str, Any]] = []
+    for c in cards:
+        if sel_plat == "Kalshi" and not c["has_kalshi"]:
+            continue
+        if sel_plat == "PrizePicks":
+            # Show matching side EV for PrizePicks even if SGO line wasn't tagged
+            pp_rows = [r for r in c["app_rows"] if r["app"] == "PrizePicks" and r["side"] == c["side"]]
+            if pp_rows:
+                c = dict(c)
+                c["best_ev"] = pp_rows[0]["ev"]
+                c["best_app"] = "PrizePicks"
+                c["best_app_tag"] = "PrizePicks · 5-Flex"
+        elif sel_plat == "Underdog":
+            ud_rows = [r for r in c["app_rows"] if r["app"] == "Underdog" and r["side"] == c["side"]]
+            if ud_rows:
+                c = dict(c)
+                c["best_ev"] = ud_rows[0]["ev"]
+                c["best_app"] = "Underdog"
+                c["best_app_tag"] = "Underdog · Std"
+        elif sel_plat == "Kalshi":
+            k_rows = [r for r in c["app_rows"] if r["app"] == "Kalshi" and r["side"] == c["side"]]
+            if k_rows:
+                c = dict(c)
+                c["best_ev"] = k_rows[0]["ev"]
+                c["best_app"] = "Kalshi"
+                c["best_app_tag"] = f"Kalshi {k_rows[0]['price']}"
+
+        if search_q.strip():
+            if search_q.strip().lower() not in c["player"].lower():
+                continue
+        if sel_sort == "+EV only" and c["best_ev"] <= 0:
+            continue
+        filtered.append(c)
+
+    # Sort
+    if sel_sort in ("Best EV", "+EV only"):
+        filtered.sort(key=lambda x: (x["best_ev"], x["true_prob"]), reverse=True)
+    else:
+        filtered.sort(key=lambda x: (x["true_prob"], x["best_ev"]), reverse=True)
+
+    pos_ev_count = sum(1 for x in filtered if x["best_ev"] > 0)
+    ev_cls = "pos" if pos_ev_count > 0 else ""
+    st.markdown(
+        f'<div class="count-line">{len(filtered)} props · <span class="{ev_cls}">{pos_ev_count} +EV</span></div>',
+        unsafe_allow_html=True,
+    )
+
+    if not filtered:
+        st.markdown(
+            f"""
+            <div style="background:{BG_CARD};border:1px dashed {BORDER_COLOR};border-radius:12px;padding:1.25rem;text-align:center;">
+              <div style="font-size:0.95rem;font-weight:700;color:{TEXT_PRIMARY};margin-bottom:0.35rem;">
+                No live props matched this filter right now
+              </div>
+              <div style="font-size:0.82rem;color:{TEXT_MUTED};margin-bottom:0.5rem;">
+                {html.escape("Tap Refresh odds above, switch to All apps / All stats, or add a prop manually on the Slip tab." if games else "Connect your Odds API key in Streamlit Secrets or add a prop manually on the Slip tab.")}
+              </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        eb1, eb2 = st.columns(2)
+        with eb1:
+            if st.button("Refresh live odds", use_container_width=True, key="empty_refresh"):
+                build_board_props.clear()
+                fetch_upcoming_games.clear()
+                st.rerun()
+        with eb2:
+            if st.button("Add pick manually on Slip", type="primary", use_container_width=True, key="empty_to_slip"):
+                st.session_state["active_tab"] = "Slip"
+                st.rerun()
+        return
+
+    # Render compact ranked prop cards (cap at 45 to keep mobile snappy)
+    for idx, c in enumerate(filtered[:45]):
+        ev_val = c["best_ev"]
+        ev_str = f"{ev_val:+.1f}% EV"
+        ev_style = "prop-ev-pos" if ev_val > 0 else "prop-ev-neg"
+        line_clean = f"{c['line']:.1f}".rstrip("0").rstrip(".") if c["line"] == int(c["line"]) else f"{c['line']:.1f}"
+
+        row_l, row_r = st.columns([5.6, 0.95], vertical_alignment="center")
+        with row_l:
+            st.markdown(
+                f"""
+                <div class="prop-card">
+                  <div class="prop-left">
+                    <div class="prop-player">{html.escape(c['player'])}</div>
+                    <div class="prop-line">{html.escape(c['side'])} {html.escape(line_clean)} {html.escape(c['stat_label'])}</div>
+                    <div class="prop-meta">{html.escape(c['game_short'])} · {html.escape(c['best_app_tag'])}</div>
+                  </div>
+                  <div class="prop-right">
+                    <div class="prop-prob">{c['true_prob']*100:.1f}%</div>
+                    <div class="{ev_style}">{html.escape(ev_str)}</div>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with row_r:
+            btn_key = f"add_{idx}_{c['event_id']}_{normalize_name(c['player'])}_{c['stat_key']}_{c['line']}"
+            if st.button("＋", use_container_width=True, key=btn_key, help="Send this prop straight to Slip"):
+                st.session_state["prefill_pick"] = {
+                    "sport": c["sport"],
+                    "event_id": c["event_id"],
+                    "player": c["player"],
+                    "stat_label": c["stat_label"],
+                    "side": c["side"],
+                    "line": float(c["line"]),
+                    "platform": c["best_app"] if c["best_app"] in ("Kalshi", "PrizePicks", "Underdog") else "Kalshi",
+                    "kalshi_cents": int(round(c["kalshi_cents"])) if c.get("kalshi_cents") else 52,
+                    "sharp_over_odds": int(round(c["sharp_over_odds"])) if c.get("sharp_over_odds") is not None else None,
+                    "sharp_under_odds": int(round(c["sharp_under_odds"])) if c.get("sharp_under_odds") is not None else None,
+                    "anchor_tier": c["anchor_tier"],
+                }
+                st.session_state["active_tab"] = "Slip"
+                st.rerun()
+
+        # Expandable detail drawer inside each card
+        with st.expander("View prices & books", expanded=False):
+            # App prices table
+            app_html = [
+                f'<div class="detail-title"><span>App prices at {html.escape(line_clean)}</span></div>',
+                '<table class="prophq-tbl"><thead><tr><th>App</th><th class="num">Price</th><th class="num">Needs</th><th class="num">True</th><th class="num">EV</th></tr></thead><tbody>',
+            ]
+            for r in c["app_rows"]:
+                ev_cls_td = "ev-pos" if r["ev"] > 0 else "ev-neg"
+                app_html.append(
+                    f"<tr>"
+                    f"<td>{html.escape(r['label'])}</td>"
+                    f'<td class="num">{html.escape(str(r["price"]))}</td>'
+                    f'<td class="num">{r["needs"]*100:.1f}%</td>'
+                    f'<td class="num">{r["true"]*100:.1f}%</td>'
+                    f'<td class="{ev_cls_td}">{r["ev"]:+.1f}%</td>'
+                    f"</tr>"
+                )
+            app_html.append("</tbody></table>")
+
+            # Sources comparison table
+            ag_cls = "agree-high" if c["agreement"] == "High agreement" else "agree-split"
+            app_html.append(
+                f'<div class="detail-title"><span>Sources</span><span class="{ag_cls}">{html.escape(c["agreement"])}</span></div>'
+            )
+            app_html.append(
+                '<table class="prophq-tbl"><thead><tr><th>Source</th><th class="num">Over</th><th class="num">Under</th><th class="num">Over chance</th></tr></thead><tbody>'
+            )
+            for s in c["sources"]:
+                app_html.append(
+                    f"<tr>"
+                    f"<td>{html.escape(s['source'])}</td>"
+                    f'<td class="num">{html.escape(fmt_american(s["over"]))}</td>'
+                    f'<td class="num">{html.escape(fmt_american(s["under"]))}</td>'
+                    f'<td class="num">{s["over_chance"]*100:.1f}%</td>'
+                    f"</tr>"
+                )
+            app_html.append("</tbody></table>")
+            st.markdown("".join(app_html), unsafe_allow_html=True)
+
+    with st.expander("How the numbers work", expanded=False):
+        st.write(
+            "- **True %** removes the sportsbook fee (vig) from two-way Over/Under odds using the Power method. "
+            "When Pinnacle has the exact line, we trust it first; otherwise we average available books.\n"
+            "- **Needs %** is the win rate you need to break even after fees "
+            "(Kalshi adds its `0.07 × p × (1 − p)` fee; PrizePicks 5-Pick Flex is ~54.34%; Underdog standard is ~54.95%).\n"
+            "- **EV %** shows your expected return on each dollar risked: positive (`+EV`) means the true chance beats the price."
+        )
+
+
+# =============================================================================
+# TAB 2: SLIP (FULL v2.3 ANALYSIS WORKBENCH + AUTO-RESET FIX)
+# =============================================================================
+
+def render_slip_tab(games: List[Dict[str, Any]]) -> None:
+    sport = st.session_state["sport"]
+    prefill = st.session_state.pop("prefill_pick", None)
+
+    # Matchup dropdown (live from The Odds API + manual fallback)
+    matchup_options = [g["label"] for g in games] + ["Enter matchup manually"]
+    default_matchup_idx = 0
+    if prefill and prefill.get("event_id"):
+        for idx, g in enumerate(games):
+            if g["event_id"] == prefill["event_id"]:
+                default_matchup_idx = idx
                 break
 
-    active_event_id = selected_game["event_id"] if selected_game else "manual"
-    active_game_key = f"{sport}__{active_event_id}"
-
-    # CRITICAL FIX #1: Reset Step 3 & transient state immediately when Sport or Matchup changes
-    if st.session_state["last_active_game_key"] != active_game_key:
-        st.session_state["last_active_game_key"] = active_game_key
-        st.session_state["last_active_prop_key"] = ""
-        # Clear any old game-specific widget keys so stale NFL numbers never persist into NBA
-        for k in list(st.session_state.keys()):
-            if k.startswith(("home_team_", "spread_", "total_", "b2b_")):
-                if not k.endswith(active_game_key):
-                    del st.session_state[k]
-
-    # Player dropdown strictly filtered to the 2 teams playing
-    manual_player_mode = False
-    if selected_game:
-        player_options, roster_src = get_matchup_players(
-            sport, selected_game["home_team"], selected_game["away_team"]
+    col_m, col_pl, col_st = st.columns([2.2, 1.8, 1.4])
+    with col_m:
+        sel_matchup_label = st.selectbox(
+            "Matchup",
+            options=matchup_options,
+            index=default_matchup_idx,
+            key=f"slip_matchup_{sport}",
         )
-        if player_options:
-            player_choice = st.selectbox(
-                "Player",
-                player_options + ["Type player name manually"],
-                index=0,
-                key=f"sel_player_{active_game_key}",
-                help=f"Filtered strictly to {selected_game['away_team']} and {selected_game['home_team']} ({roster_src}).",
-            )
-            if player_choice == "Type player name manually":
-                manual_player_mode = True
-                clean_player = st.text_input(
-                    "Type player name",
-                    value="",
-                    placeholder="e.g., Jayson Tatum or Josh Allen",
-                    key=f"txt_player_{active_game_key}",
-                ).strip()
-            else:
-                clean_player = strip_player_suffix(player_choice)
-        else:
-            manual_player_mode = True
-            clean_player = st.text_input(
-                "Player (rosters temporarily unavailable — type name)",
-                value="",
-                placeholder="e.g., Jayson Tatum or Josh Allen",
-                key=f"txt_player_{active_game_key}",
-            ).strip()
-    else:
-        manual_player_mode = True
-        clean_player = st.text_input(
+
+    sel_game = next((g for g in games if g["label"] == sel_matchup_label), None)
+    active_event_id = sel_game["event_id"] if sel_game else f"manual_{sport}"
+    active_key = f"{sport}_{active_event_id}"
+
+    # v2.3 Bug Fix #1: auto-reset Step 3 game numbers whenever Sport or Matchup changes!
+    if st.session_state.get("last_matchup_key") != active_key:
+        st.session_state["last_matchup_key"] = active_key
+        st.session_state[f"home_team_{active_key}"] = sel_game["home"] if sel_game else ""
+        st.session_state[f"spread_{active_key}"] = float(sel_game["spread_home"]) if (sel_game and sel_game.get("spread_home") is not None) else 0.0
+        st.session_state[f"total_{active_key}"] = float(sel_game["total"]) if (sel_game and sel_game.get("total") is not None) else (225.5 if sport == "NBA" else 44.5)
+        st.session_state[f"b2b_{active_key}"] = False
+
+    # Live player dropdown filtered strictly to the two teams in this matchup
+    roster_players: List[str] = []
+    if sel_game:
+        roster_players = get_matchup_players(sport, sel_game["away"], sel_game["home"])
+    player_options = roster_players + ["Type player name manually"]
+    if prefill and prefill.get("player") and prefill["player"] not in player_options:
+        player_options.insert(0, prefill["player"])
+
+    default_p_idx = 0
+    if prefill and prefill.get("player") in player_options:
+        default_p_idx = player_options.index(prefill["player"])
+
+    with col_pl:
+        picked_player_opt = st.selectbox(
             "Player",
-            value="",
-            placeholder="e.g., Jayson Tatum or Josh Allen",
-            key=f"txt_player_{active_game_key}",
-        ).strip()
+            options=player_options,
+            index=default_p_idx,
+            key=f"slip_player_opt_{active_key}",
+        )
+        if picked_player_opt == "Type player name manually":
+            player_name = st.text_input("Type player name", value=prefill.get("player", "") if prefill else "", key=f"slip_player_manual_{active_key}")
+        else:
+            player_name = picked_player_opt
 
-    stat_label = st.selectbox("Stat", stat_labels, index=0, key=f"sel_stat_{sport}")
-    market_key = stat_map[stat_label]
-    side = st.selectbox("Side", ["Over", "Under"], index=0, key="sel_side")
+    stat_choices = [lbl for lbl, _ in (NBA_STAT_CHIPS if sport == "NBA" else NFL_STAT_CHIPS) if lbl != "All stats"]
+    default_stat_idx = 0
+    if prefill and prefill.get("stat_label") in stat_choices:
+        default_stat_idx = stat_choices.index(prefill["stat_label"])
 
-    # Unique key for this exact Matchup + Player + Stat
-    active_prop_key = f"{active_game_key}__{norm_name(clean_player)}__{norm_name(stat_label)}"
+    with col_st:
+        stat_label = st.selectbox("Stat", options=stat_choices, index=default_stat_idx, key=f"slip_stat_{active_key}")
 
-    # Auto-fetch sharp props + SGO DFS line for the active player & stat
-    auto_prop, auto_prop_status = fetch_odds_props(
-        sport,
-        selected_game["event_id"] if selected_game else "",
-        market_key,
-        clean_player,
-    )
-    sgo_matches, sgo_status = (
-        fetch_sgo_props(sport, clean_player, stat_label) if clean_player else ([], "Ready")
-    )
-
-    # CRITICAL FIX #3: Determine real matched line (Pinnacle -> Consensus -> DFS)
+    # Auto-snap player's REAL posted line from The Odds API when Matchup + Player + Stat selected
+    matched_note = ""
     matched_line: Optional[float] = None
-    matched_note_label = ""
-    if auto_prop.get("line") is not None:
-        matched_line = float(auto_prop["line"])
-        if "Pinnacle" in auto_prop["anchor_source"]:
-            matched_note_label = f"Matched Pinnacle line: {matched_line:g}"
-        else:
-            matched_note_label = f"Matched consensus line ({auto_prop['anchor_source']}): {matched_line:g}"
-    elif sgo_matches:
-        matched_line = float(sgo_matches[0]["line"])
-        matched_note_label = f"Matched DFS line ({sgo_matches[0]['source']}): {matched_line:g}"
+    matched_over_odds: Optional[float] = None
+    matched_under_odds: Optional[float] = None
+    matched_source = "Missing"
 
-    # When Matchup + Player + Stat changes, snap Line & clear old Step 1 manual overrides
-    if st.session_state["last_active_prop_key"] != active_prop_key:
-        st.session_state["last_active_prop_key"] = active_prop_key
-        for k in list(st.session_state.keys()):
-            if k.startswith(("platform_line_", "s1_tier_", "s1_src_", "s1_line_", "s1_over_", "s1_under_", "s1_open_")):
-                if not k.endswith(active_prop_key):
-                    del st.session_state[k]
-        # Default when truly no line exists yet (never pretend it's a matched Pinnacle line)
-        fallback_line = 0.0
-        st.session_state[f"platform_line_{active_prop_key}"] = float(
-            matched_line if matched_line is not None else fallback_line
+    if prefill and prefill.get("player") == player_name and prefill.get("stat_label") == stat_label:
+        matched_line = float(prefill["line"])
+        matched_over_odds = prefill.get("sharp_over_odds")
+        matched_under_odds = prefill.get("sharp_under_odds")
+        matched_source = prefill.get("anchor_tier", "Board match")
+        matched_note = f"Loaded from Board: **{matched_line:g}** ({matched_source})"
+    elif sel_game and player_name and stat_label in LABEL_TO_MARKET:
+        mkey = LABEL_TO_MARKET[stat_label]
+        bks, _ = fetch_event_props(sport, sel_game["event_id"], (mkey,))
+        pnorm = normalize_name(player_name)
+        sorted_bks = sorted(
+            bks,
+            key=lambda b: SHARP_PRIORITY.index(b.get("key", "")) if b.get("key", "") in SHARP_PRIORITY else 99,
         )
-        st.session_state[f"s1_line_{active_prop_key}"] = float(
-            matched_line if matched_line is not None else fallback_line
-        )
-        st.session_state[f"s1_open_{active_prop_key}"] = float(
-            matched_line if matched_line is not None else fallback_line
-        )
-        st.session_state[f"s1_over_{active_prop_key}"] = (
-            str(auto_prop["over_odds"]) if auto_prop.get("over_odds") is not None else ""
-        )
-        st.session_state[f"s1_under_{active_prop_key}"] = (
-            str(auto_prop["under_odds"]) if auto_prop.get("under_odds") is not None else ""
-        )
-        st.session_state[f"s1_tier_{active_prop_key}"] = "Auto (from live APIs)"
-        st.session_state[f"s1_src_{active_prop_key}"] = "Auto (The Odds API)"
+        for bk in sorted_bks:
+            bname = BOOKMAKER_LABELS.get(str(bk.get("key", "")).lower(), str(bk.get("key", "")))
+            for mk in bk.get("markets", []) or []:
+                if mk.get("key") != mkey:
+                    continue
+                found_pts: Dict[float, Dict[str, float]] = {}
+                for out in mk.get("outcomes", []) or []:
+                    if normalize_name(str(out.get("description", ""))) == pnorm:
+                        pt = out.get("point")
+                        pr = out.get("price")
+                        sd = str(out.get("name", "")).lower()
+                        if pt is not None and pr is not None and sd in ("over", "under"):
+                            found_pts.setdefault(float(pt), {})[sd] = float(pr)
+                for pt_val, sides in found_pts.items():
+                    matched_line = pt_val
+                    matched_over_odds = sides.get("over")
+                    matched_under_odds = sides.get("under")
+                    matched_source = bname
+                    matched_note = f"Matched {bname} line: **{pt_val:g}**"
+                    break
+            if matched_line is not None:
+                break
+        if matched_line is None:
+            matched_note = "No exact line auto-found — enter the real line & odds in Step 1 below."
 
-    # Platform Line input — auto-snapped to matched_line when available
-    platform_line = st.number_input(
-        "Line",
-        min_value=0.0,
-        max_value=500.0,
-        step=0.5,
-        format="%.2f",
-        key=f"platform_line_{active_prop_key}",
-    )
+    if matched_note:
+        st.caption(matched_note)
 
-    if matched_line is not None:
-        st.markdown(
-            f'<div class="match-note ok">✓ {matched_note_label}</div>',
-            unsafe_allow_html=True,
+    # Row: Side, Line, Platform, Price/Hurdle
+    c_side, c_line, c_plat, c_price = st.columns([1.0, 1.1, 1.3, 1.4])
+    side_idx = 1 if (prefill and prefill.get("side") == "Under") else 0
+    with c_side:
+        side = st.selectbox("Side", ["Over", "Under"], index=side_idx, key=f"slip_side_{active_key}_{normalize_name(player_name)}")
+    with c_line:
+        line_default = matched_line if matched_line is not None else 0.0
+        prop_line = st.number_input(
+            "Line",
+            min_value=0.0,
+            max_value=500.0,
+            value=float(line_default),
+            step=0.5,
+            key=f"slip_line_{active_key}_{normalize_name(player_name)}_{stat_label}_{line_default}",
         )
-    else:
-        st.markdown(
-            '<div class="match-note warn">No exact line auto-found — enter the real line &amp; odds in Step 1 below</div>',
-            unsafe_allow_html=True,
-        )
-
-    # Platform & break-even hurdle
-    platform = st.selectbox(
-        "Platform",
-        ["Kalshi", "PrizePicks", "Underdog Fantasy"],
-        index=0,
-        key="sel_platform",
-    )
-
-    if platform == "Kalshi":
-        kalshi_ask = st.number_input(
-            "Kalshi Ask ($)",
-            min_value=0.01,
-            max_value=0.99,
-            value=0.50,
-            step=0.01,
-            format="%.2f",
-            key="kalshi_ask",
-        )
-        fee = kalshi_fee(kalshi_ask)
-        hurdle = min(0.999, kalshi_ask + fee)
-        st.caption(f"Ask ${kalshi_ask:.2f} + fee ${fee:.3f} = {hurdle * 100:.1f}% break-even")
-    elif platform == "PrizePicks":
-        pp_type = st.selectbox(
-            "Entry type",
-            ["5-Pick Flex (~54.34%)", "6-Pick Flex (~54.21%)", "Custom hurdle %"],
-            index=0,
-            key="pp_type",
-        )
-        if pp_type.startswith("5-Pick"):
-            hurdle = 0.5434
-        elif pp_type.startswith("6-Pick"):
-            hurdle = 0.5421
-        else:
-            hurdle = st.number_input("Custom hurdle %", 30.0, 85.0, 54.34, 0.1) / 100.0
-        st.caption(f"PrizePicks break-even hurdle: {hurdle * 100:.2f}%")
-    else:
-        ud_type = st.selectbox(
-            "Entry type",
-            ["Standard (~54.95%)", "Custom / discounted %"],
-            index=0,
-            key="ud_type",
-        )
-        if ud_type.startswith("Standard"):
-            hurdle = 0.5495
-        else:
-            hurdle = st.number_input("Custom hurdle %", 30.0, 85.0, 54.95, 0.1) / 100.0
-        st.caption(f"Underdog break-even hurdle: {hurdle * 100:.2f}%")
-
-    # Read Step 1 manual/auto state BEFORE rendering Hero Verdict so Hero updates instantly
-    cur_tier_sel = st.session_state.get(f"s1_tier_{active_prop_key}", "Auto (from live APIs)")
-    cur_src_sel = st.session_state.get(f"s1_src_{active_prop_key}", "Auto (The Odds API)")
-    cur_sharp_line = safe_float(st.session_state.get(f"s1_line_{active_prop_key}"), platform_line)
-    cur_over_raw = st.session_state.get(f"s1_over_{active_prop_key}", "")
-    cur_under_raw = st.session_state.get(f"s1_under_{active_prop_key}", "")
-    cur_open_line = safe_float(st.session_state.get(f"s1_open_{active_prop_key}"), platform_line)
-
-    # Resolve active sharp odds (manual entries always override live auto-fill immediately)
-    man_over = parse_american_odds(cur_over_raw)
-    man_under = parse_american_odds(cur_under_raw)
-    if man_over is not None and man_under is not None:
-        eff_over = man_over
-        eff_under = man_under
-        if cur_tier_sel == "Auto (from live APIs)":
-            # If live API returned Pinnacle/backup use it; if user typed odds manually, assume Tier 2 backup
-            if auto_prop.get("anchor_tier") != "Tier 3 (Missing)" and (
-                man_over == auto_prop.get("over_odds") and man_under == auto_prop.get("under_odds")
-            ):
-                eff_tier = auto_prop["anchor_tier"]
+    plat_list = ["Kalshi", "PrizePicks", "Underdog"]
+    plat_idx = plat_list.index(prefill["platform"]) if (prefill and prefill.get("platform") in plat_list) else 0
+    with c_plat:
+        platform = st.selectbox("Platform", plat_list, index=plat_idx, key=f"slip_plat_{active_key}")
+    with c_price:
+        if platform == "Kalshi":
+            k_def = int(prefill["kalshi_cents"]) if (prefill and prefill.get("kalshi_cents")) else 52
+            kalshi_cents = st.number_input("Ask (¢)", min_value=1, max_value=99, value=k_def, step=1, key=f"slip_kcents_{active_key}")
+            hurdle_p = kalshi_breakeven(kalshi_cents)
+            platform_price_txt = f"{kalshi_cents}¢ (incl. fee)"
+        elif platform == "PrizePicks":
+            pp_mode = st.selectbox("Payout type", ["5-Pick Flex (54.34%)", "Custom %"], key=f"slip_ppmode_{active_key}")
+            if pp_mode.startswith("5-Pick"):
+                hurdle_p = 0.5434
             else:
-                eff_tier = "Tier 2 (DK + FD / 2+ books backup)"
+                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.34, 0.1) / 100.0
+            platform_price_txt = f"{hurdle_p*100:.2f}%"
         else:
-            eff_tier = cur_tier_sel
-        eff_source = auto_prop["anchor_source"] if cur_src_sel == "Auto (The Odds API)" else cur_src_sel
-    else:
-        eff_over = None
-        eff_under = None
-        eff_tier = "Tier 3 (Missing)" if cur_tier_sel == "Auto (from live APIs)" else cur_tier_sel
-        eff_source = "Missing" if cur_src_sel == "Auto (The Odds API)" else cur_src_sel
+            ud_mode = st.selectbox("Payout type", ["Standard (54.95%)", "Custom %"], key=f"slip_udmode_{active_key}")
+            if ud_mode.startswith("Standard"):
+                hurdle_p = 0.5495
+            else:
+                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.95, 0.1) / 100.0
+            platform_price_txt = f"{hurdle_p*100:.2f}%"
 
-    fair_over, fair_under = power_devig(eff_over, eff_under)
-    has_sharp_anchor = fair_over is not None and fair_under is not None and eff_tier != "Tier 3 (Missing)"
+    # -------------------------------------------------------------------------
+    # STEP 1 — SHARP ODDS & LINE MOVEMENT (Manual entry always available!)
+    # -------------------------------------------------------------------------
+    anchor_tier_sel = "Auto (from live APIs)"
+    sharp_prob_over: Optional[float] = None
+    sharp_source_used = "Missing"
+    line_shift_note = ""
+    sharp_over_val: Optional[int] = None
+    sharp_under_val: Optional[int] = None
 
-    # Read Step 2 / Step 3 / Step 4 state for Hero Verdict math
-    baseline_data, baseline_status = fetch_player_baseline(sport, clean_player, stat_label)
-
-    # Step 3 defaults tied STRICTLY to selected_game (never stale!)
-    if selected_game:
-        def_home = selected_game["home_team"]
-        def_spread = float(selected_game["home_spread"])
-        def_total = float(selected_game["total"])
-    else:
-        def_home = ""
-        def_spread = 0.0
-        def_total = 45.5 if sport == "NFL" else 225.5
-
-    cur_home = st.session_state.get(f"home_team_{active_game_key}", def_home)
-    cur_spread = safe_float(st.session_state.get(f"spread_{active_game_key}"), def_spread)
-    cur_total = safe_float(st.session_state.get(f"total_{active_game_key}"), def_total)
-    cur_b2b = bool(st.session_state.get(f"b2b_{active_game_key}", False))
-
-    # Weather (NFL outdoor wind)
-    wx_data, wx_note = fetch_stadium_weather(cur_home) if sport == "NFL" and cur_home else (None, "Ready")
-    wind_mph = safe_float((wx_data or {}).get("wind_mph"), 0.0)
-    is_dome = bool((wx_data or {}).get("dome", False))
-
-    # Step 2 overrides
-    override_proj_on = bool(st.session_state.get(f"s2_ovr_on_{active_prop_key}", False))
-    override_proj_val = safe_float(st.session_state.get(f"s2_ovr_val_{active_prop_key}"), platform_line or 0.0)
-    scorer_out = bool(st.session_state.get(f"s2_vac_{active_prop_key}", False))
-    role_note_boost = 0.04 if scorer_out and sport == "NBA" else 0.0
-
-    raw_baseline = (
-        override_proj_val
-        if override_proj_on and override_proj_val > 0
-        else (baseline_data["blend_proj"] if baseline_data else None)
-    )
-
-    # Step 3 script adjustment (±1% to ±5% cap, never double-count Pinnacle)
-    script_adj = 0.0
-    if sport == "NFL" and not is_dome and wind_mph >= 15.0:
-        if stat_label in ("Pass Attempts", "Passing Yards", "Pass TDs", "Receptions", "Receiving Yards"):
-            script_adj -= 0.03
-        elif stat_label in ("Carries", "Rushing Yards"):
-            script_adj += 0.02
-    if sport == "NBA":
-        if abs(cur_spread) >= 11.5:
-            script_adj -= 0.03
-        if cur_b2b:
-            script_adj -= 0.02
-    script_adj = max(-0.05, min(0.05, script_adj))
-
-    # Step 4 volatility curve
-    vol_map = NFL_VOLATILITY if sport == "NFL" else NBA_VOLATILITY
-    default_mult, right_skewed, curve_desc = vol_map.get(stat_label, (0.40, False, "Symmetric bell curve"))
-    rb_role = st.session_state.get(f"s4_rb_role_{active_prop_key}", "Standard (0.56×)")
-    if sport == "NFL" and stat_label == "Rushing Yards":
-        if "Workhorse" in rb_role:
-            default_mult = 0.42
-        elif "Committee" in rb_role:
-            default_mult = 0.63
-
-    vol_driver = st.session_state.get(f"s4_driver_{active_prop_key}", "Volume-driven")
-    adj_proj = raw_baseline * (1.0 + role_note_boost + script_adj) if raw_baseline is not None else None
-    sd_val = (adj_proj * default_mult) if adj_proj is not None else None
-
-    model_prob_over: Optional[float] = None
-    if adj_proj is not None and sd_val is not None and platform_line > 0:
-        model_prob_over = prob_over_distribution(platform_line, adj_proj, sd_val, right_skewed)
-
-    # Combine Sharp Anchor (60%) + Model/Role/Script (40%) when both exist, or pure Sharp Anchor
-    true_over_low: Optional[float] = None
-    true_over_high: Optional[float] = None
-    line_mismatch_flag = (
-        cur_sharp_line > 0 and platform_line > 0 and abs(cur_sharp_line - platform_line) >= 0.5
-    ) or bool(auto_prop.get("line_mismatch"))
-
-    if has_sharp_anchor and fair_over is not None:
-        if model_prob_over is not None:
-            blended = 0.60 * fair_over + 0.40 * model_prob_over
-            spread_band = 0.02 if eff_tier.startswith("Tier 1") else 0.035
-        else:
-            blended = fair_over
-            spread_band = 0.02 if eff_tier.startswith("Tier 1") else 0.03
-        if line_mismatch_flag:
-            spread_band += 0.03
-        true_over_low = max(0.01, blended - spread_band)
-        true_over_high = min(0.99, blended + spread_band)
-    elif model_prob_over is not None:
-        # Still missing sharp anchor — keep status MISSING DATA per no-guessing rule
-        true_over_low = None
-        true_over_high = None
-
-    # Active side true range
-    if true_over_low is not None and true_over_high is not None:
-        if side == "Over":
-            true_low, true_high = true_over_low, true_over_high
-            opp_low = 1.0 - true_over_high
-        else:
-            true_low, true_high = 1.0 - true_over_high, 1.0 - true_over_low
-            opp_low = true_over_low
-    else:
-        true_low = true_high = opp_low = None
-
-    # Confidence cap rules
-    if not has_sharp_anchor:
-        confidence = "Low"
-    elif eff_tier.startswith("Tier 1") and not line_mismatch_flag:
-        confidence = "High"
-    elif eff_tier.startswith("Tier 2") and not line_mismatch_flag:
-        confidence = "Medium"
-    else:
-        confidence = "Low"
-    if vol_driver == "Efficiency-driven" and confidence == "High":
-        confidence = "Medium"
-
-    # Verdict gate (Step 5: single-leg first)
-    edge_pct: Optional[float] = None
-    suggested_stake = 0.0
-    dollar_ev = 0.0
-    verdict_key = "missing"
-    verdict_label = "MISSING DATA"
-    verdict_sub = "Pick a player and enter or load sharp odds in Step 1 below — nothing is guessed."
-    biggest_risk = "Key sharp odds or exact line details are missing."
-
-    if true_low is not None and true_high is not None and platform_line > 0 and clean_player:
-        edge_pct = (true_low - hurdle) * 100.0
-        opp_edge_pct = (opp_low - hurdle) * 100.0 if opp_low is not None else -99.0
-
-        # Sizing rules
-        if st.session_state["sizing_mode"].startswith("Tiered"):
-            base_stake = (
-                st.session_state["strong_stake"]
-                if confidence == "High" and edge_pct >= 3.0
-                else st.session_state["std_stake"]
+    with st.expander("Step 1 · Sharp Odds & Line Movement (60% weight)", expanded=(matched_line is None)):
+        s1a, s1b = st.columns(2)
+        with s1a:
+            anchor_tier_sel = st.selectbox(
+                "Anchor Tier",
+                [
+                    "Auto (from live APIs)",
+                    "Tier 1 (Pinnacle)",
+                    "Tier 2 (DK + FD / 2+ books backup)",
+                    "Tier 3 (Missing)",
+                ],
+                key=f"s1_tier_{active_key}",
             )
-            if confidence == "Low" or vol_driver == "Efficiency-driven":
-                base_stake = round(base_stake * 0.5, 2)
-        else:
-            # Conservative quarter-Kelly
-            p_win = true_low
-            b = (1.0 - hurdle) / max(hurdle, 0.01)
-            q = 1.0 - p_win
-            kelly = max(0.0, (b * p_win - q) / max(b, 0.01)) * 0.25
-            base_stake = round(min(st.session_state["daily_cap"], st.session_state["bankroll"] * kelly), 2)
+        with s1b:
+            src_dropdown = st.selectbox(
+                "Odds source",
+                [
+                    "Auto (The Odds API)",
+                    "Betwatch.io",
+                    "WagerWise",
+                    "PropCruncher",
+                    "OddsPortal",
+                    "SportsGameOdds",
+                    "Manual",
+                ],
+                key=f"s1_src_{active_key}",
+            )
 
-        if edge_pct >= 0.5:
-            verdict_key = "play"
-            verdict_label = "PLAY"
-            suggested_stake = min(base_stake, st.session_state["daily_cap"])
-            dollar_ev = suggested_stake * ((true_low / max(hurdle, 0.01)) - 1.0)
-            verdict_sub = f"{platform} · Low-end true chance clears the {hurdle * 100:.1f}% hurdle."
-            if line_mismatch_flag:
-                biggest_risk = f"Line gap between sharp line ({cur_sharp_line:g}) and platform line ({platform_line:g})."
-            elif vol_driver == "Efficiency-driven":
-                biggest_risk = "Efficiency-driven prop carries higher variance — keep stake small."
+        s1c, s1d, s1e = st.columns(3)
+        with s1c:
+            sharp_line_in = st.number_input(
+                "Sharp Line",
+                min_value=0.0,
+                max_value=500.0,
+                value=float(prop_line),
+                step=0.5,
+                key=f"s1_line_{active_key}_{normalize_name(player_name)}_{stat_label}_{prop_line}",
+            )
+        with s1d:
+            ov_def = int(round(matched_over_odds)) if matched_over_odds is not None else 0
+            sharp_over_in = st.number_input(
+                "Over Odds (e.g. -112)",
+                min_value=-2000,
+                max_value=2000,
+                value=ov_def,
+                step=1,
+                key=f"s1_ov_{active_key}_{normalize_name(player_name)}_{stat_label}_{ov_def}",
+            )
+        with s1e:
+            un_def = int(round(matched_under_odds)) if matched_under_odds is not None else 0
+            sharp_under_in = st.number_input(
+                "Under Odds (e.g. -108)",
+                min_value=-2000,
+                max_value=2000,
+                value=un_def,
+                step=1,
+                key=f"s1_un_{active_key}_{normalize_name(player_name)}_{stat_label}_{un_def}",
+            )
+
+        if sharp_over_in != 0 and sharp_under_in != 0 and anchor_tier_sel != "Tier 3 (Missing)":
+            raw_ov = american_to_implied(sharp_over_in)
+            raw_un = american_to_implied(sharp_under_in)
+            if raw_ov and raw_un:
+                f_ov, f_un = power_devig(raw_ov, raw_un)
+                sharp_prob_over = f_ov
+                sharp_over_val = int(sharp_over_in)
+                sharp_under_val = int(sharp_under_in)
+                sharp_source_used = src_dropdown if src_dropdown != "Auto (The Odds API)" else matched_source
+                st.success(f"Stripped fair chances — **Over: {f_ov*100:.1f}%** · **Under: {f_un*100:.1f}%** ({sharp_source_used})")
+        else:
+            st.info("Enter both **Over Odds** and **Under Odds** (non-zero) to calculate the sharp fair price.")
+
+        # Flag line mismatches and whole-number push risk
+        if sharp_line_in > 0 and prop_line > 0 and abs(sharp_line_in - prop_line) >= 0.5:
+            st.warning(f"Line mismatch: Platform line ({prop_line:g}) vs. Sharp line ({sharp_line_in:g}).")
+        if prop_line > 0 and abs(prop_line - round(prop_line)) < 1e-6:
+            st.caption("Whole-number line: tie pushes are possible.")
+
+        # Opening line / movement tracker
+        op1, op2 = st.columns(2)
+        with op1:
+            open_line = st.number_input("Opening Line (optional)", min_value=0.0, max_value=500.0, value=0.0, step=0.5, key=f"s1_opline_{active_key}")
+        with op2:
+            open_odds = st.number_input("Opening Odds (optional)", min_value=-2000, max_value=2000, value=0, step=1, key=f"s1_opodds_{active_key}")
+        if open_line > 0 and prop_line > 0:
+            diff = prop_line - open_line
+            line_shift_note = f"Line moved {open_line:g} → {prop_line:g} ({diff:+.1f})"
+            st.caption(line_shift_note)
+        if open_odds != 0 and sharp_over_in != 0:
+            st.caption(f"Odds shift (Over): {fmt_american(open_odds)} → {fmt_american(sharp_over_in)}")
+
+    # -------------------------------------------------------------------------
+    # STEP 2 — ROLE & OPPORTUNITY FLOOR + CIRCLES OFF HELPER
+    # -------------------------------------------------------------------------
+    role_adj = 0.0
+    l10_info = None
+    with st.expander("Step 2 · Role, Opportunity & Circles Off Projection (25% weight)", expanded=False):
+        if sport == "NBA":
+            st.caption("Floor check: ≥24 MPG. Excludes injury-shortened exits (<8 min). Avoid relying on Last 5 alone or extreme raw hit rates (18/20 ≈ 86% next game, 20/20 ≈ 92%).")
+            if player_name and HAS_NBA_API and st.button("Pull free NBA last-10 & season logs", key=f"pull_nba_{active_key}"):
+                l10_info = fetch_nba_last10_avg(player_name, stat_label)
+                if l10_info:
+                    st.success(
+                        f"Loaded {int(l10_info['games_l10'])} games — L10 avg: **{l10_info['l10_mean']:.1f}** · "
+                        f"Season avg: **{l10_info['szn_mean']:.1f}** · L10 min: **{l10_info['l10_min']:.1f}**"
+                    )
+                else:
+                    st.warning("Could not load free NBA logs right now — enter numbers manually below.")
+
+            co1, co2 = st.columns(2)
+            with co1:
+                min_l10 = st.number_input("Minutes (Last 10 avg)", 0.0, 48.0, 30.0, 0.5, key=f"co_m10_{active_key}")
+                min_szn = st.number_input("Minutes (Season avg)", 0.0, 48.0, 29.0, 0.5, key=f"co_mszn_{active_key}")
+                min_ctx = st.selectbox("Game minute adjustment", ["Normal (0 min)", "Tight game (+2 min)", "20+ pt blowout risk (−3 min)"], key=f"co_ctx_{active_key}")
+            with co2:
+                scorer_out = st.checkbox("Leading scorer out 5+ games (+1.7 min / +11% shots/min / +2.3 pts hint)", key=f"co_out_{active_key}")
+                vol_l10 = st.number_input("2PA+3PA per min (L10)", 0.0, 2.0, 0.50, 0.02, key=f"co_v10_{active_key}")
+                vol_szn = st.number_input("2PA+3PA per min (Season)", 0.0, 2.0, 0.48, 0.02, key=f"co_vszn_{active_key}")
+
+            adj_min = 0.75 * min_l10 + 0.25 * min_szn
+            if "Tight" in min_ctx:
+                adj_min += 2.0
+            elif "blowout" in min_ctx:
+                adj_min -= 3.0
+            if scorer_out:
+                adj_min += 1.7
+            blend_vol = 0.50 * vol_l10 + 0.50 * vol_szn
+            if scorer_out:
+                blend_vol *= 1.11
+            st.caption(
+                f"Circles Off blend — **Projected Minutes: {adj_min:.1f}** (75/25 blend) · "
+                f"**Shot rate: {blend_vol:.2f}/min** (50/50 blend; zero weight on hot last-10 shooting streaks — 3P% carries over only ~10%; cushion: 100 2s / 200 3s / 25 FTs)."
+            )
+            role_adj = st.slider("Role / Opportunity adjustment (%)", -5.0, 5.0, 0.0, 0.5, key=f"s2_adj_{active_key}")
+        else:
+            st.caption("NFL floors: QB ≥25 attempts · RB ≥10 carries · WR/TE ≥4 targets. Track snap share, routes, target share, TPRR, and red-zone looks.")
+            st.text_input("Role notes (snaps / routes / targets / red zone)", key=f"s2_nfl_notes_{active_key}")
+            role_adj = st.slider("Role / Opportunity adjustment (%)", -5.0, 5.0, 0.0, 0.5, key=f"s2_adj_nfl_{active_key}")
+
+    # -------------------------------------------------------------------------
+    # STEP 3 — GAME ENVIRONMENT & SCRIPT FILTERS (auto-reset on matchup change!)
+    # -------------------------------------------------------------------------
+    env_adj = 0.0
+    wind_note = ""
+    with st.expander("Step 3 · Game Environment & Script Filters (15% weight)", expanded=False):
+        e1, e2, e3 = st.columns(3)
+        with e1:
+            home_team_val = st.text_input("Home team", key=f"home_team_{active_key}")
+        with e2:
+            spread_val = st.number_input("Home team spread", -30.0, 30.0, step=0.5, key=f"spread_{active_key}")
+        with e3:
+            total_val = st.number_input("Game total (O/U)", 20.0, 270.0, step=0.5, key=f"total_{active_key}")
+
+        implied_home = (total_val / 2.0) - (spread_val / 2.0)
+        implied_away = (total_val / 2.0) + (spread_val / 2.0)
+        st.caption(f"Implied team totals — Home: **{implied_home:.1f}** · Away: **{implied_away:.1f}**" + (" (NFL avg ~22.5)" if sport == "NFL" else ""))
+
+        if sport == "NFL" and home_team_val:
+            ws, is_dome, wstatus = fetch_stadium_wind(home_team_val)
+            wind_note = wstatus
+            st.caption(f"Live stadium weather: **{wstatus}**" + (" · Heavy wind (15+ mph)!" if (ws is not None and ws >= 15.0 and not is_dome) else ""))
+            st.text_input("Defense vs position / O-line notes", key=f"s3_nfl_def_{active_key}")
+        else:
+            b2b = st.checkbox("Back-to-back game (0 days rest)", key=f"b2b_{active_key}")
+            if abs(spread_val) >= 11.5:
+                st.warning("Blowout risk flag: spread is 11.5+ points.")
+            if b2b:
+                st.caption("Fatigue flag: back-to-back (0 days rest).")
+
+        env_adj = st.slider("Environment adjustment (modest, no double-counting Pinnacle) (%)", -5.0, 5.0, 0.0, 0.5, key=f"s3_adj_{active_key}")
+
+    # -------------------------------------------------------------------------
+    # STEP 4 — DISTRIBUTION, MEAN VS MEDIAN & ALTERNATE-LINE LADDER
+    # -------------------------------------------------------------------------
+    proj_over_prob: Optional[float] = None
+    uncertainty_driver = "Volume-driven"
+    with st.expander("Step 4 · Distribution Sanity Check & Alternate-Line Ladder", expanded=False):
+        d1, d2 = st.columns(2)
+        with d1:
+            proj_mean = st.number_input("Your projected average (Mean)", 0.0, 450.0, value=float(prop_line), step=0.5, key=f"s4_mean_{active_key}_{prop_line}")
+        with d2:
+            if sport == "NFL":
+                vol_preset = st.selectbox("NFL stat spread shape", list(NFL_VOLATILITY.keys()), key=f"s4_vol_{active_key}")
+                mult = NFL_VOLATILITY[vol_preset]["mult"]
+                is_skewed = NFL_VOLATILITY[vol_preset]["skewed"]
+                proj_sd = max(0.5, proj_mean * mult)
+                st.caption(f"Auto spread: **±{proj_sd:.1f}** ({NFL_VOLATILITY[vol_preset]['note']})")
             else:
-                biggest_risk = f"Role/minutes variance and late injury news on {clean_player}."
-        elif opp_edge_pct >= 1.0:
-            opp_side = "Under" if side == "Over" else "Over"
-            verdict_key = "flip"
-            verdict_label = f"FLIP TO {opp_side.upper()}"
-            verdict_sub = f"{platform} · Current side trails hurdle; check {opp_side} instead."
-            biggest_risk = f"Market leans strongly toward {opp_side} relative to the {hurdle * 100:.1f}% hurdle."
+                is_skewed = False
+                default_sd = max(1.0, proj_mean * 0.35) if proj_mean > 0 else 5.0
+                proj_sd = st.number_input("Typical swing (SD)", 0.5, 50.0, value=float(round(default_sd, 1)), step=0.5, key=f"s4_sd_{active_key}")
+                st.caption("Reminder: around 20 pts, only ~half land within ±5 pts and ~1 in 6 miss by 10+.")
+
+        if is_skewed and proj_mean > 0:
+            med = lognormal_median(proj_mean, proj_sd)
+            st.info(f"**Projected Average (Mean): {proj_mean:.1f}** · **Typical Game (Median): {med:.1f}** — monster games drag the average above the typical line.")
+
+        uncertainty_driver = st.selectbox("Uncertainty driver", ["Volume-driven", "Efficiency-driven (size down)"], key=f"s4_unc_{active_key}")
+
+        if proj_mean > 0 and prop_line > 0:
+            proj_over_prob = prob_over_line(proj_mean, proj_sd, prop_line, is_skewed)
+            st.write(f"Curve probability at {prop_line:g}: **Over {proj_over_prob*100:.1f}%** · **Under {(1-proj_over_prob)*100:.1f}%**")
+
+            # Alternate-Line Ladder Pricer
+            step = 1.0 if (sport == "NBA" and prop_line < 12) else (2.0 if sport == "NBA" else (5.0 if prop_line >= 30 else 1.0))
+            ladder_rows = []
+            for k in (-2, -1, 0, 1, 2):
+                alt_l = max(0.5, prop_line + k * step)
+                po = prob_over_line(proj_mean, proj_sd, alt_l, is_skewed)
+                ladder_rows.append(
+                    {
+                        "Line": f"{alt_l:.1f}" + (" ★" if k == 0 else ""),
+                        "True Over %": f"{po*100:.1f}%",
+                        "Fair Over Odds": prob_to_american(po),
+                        "Fair Under Odds": prob_to_american(1.0 - po),
+                    }
+                )
+            st.dataframe(pd.DataFrame(ladder_rows), hide_index=True, use_container_width=True)
+
+    # -------------------------------------------------------------------------
+    # BANKROLL SIZING SETTINGS (USER DEFAULTS: $20 / $0.50 / $1.00 / $2.50 cap)
+    # -------------------------------------------------------------------------
+    with st.expander("Bankroll Sizing Settings ($20 default)", expanded=False):
+        b1, b2, b3, b4 = st.columns(4)
+        st.session_state["bankroll_total"] = b1.number_input("Bankroll ($)", 5.0, 50000.0, float(st.session_state["bankroll_total"]), 5.0)
+        st.session_state["stake_standard"] = b2.number_input("Standard ($)", 0.10, 500.0, float(st.session_state["stake_standard"]), 0.25)
+        st.session_state["stake_strong"] = b3.number_input("Strong ($)", 0.10, 1000.0, float(st.session_state["stake_strong"]), 0.25)
+        st.session_state["daily_cap"] = b4.number_input("Daily cap ($)", 0.50, 5000.0, float(st.session_state["daily_cap"]), 0.50)
+        st.session_state["sizing_mode"] = st.radio(
+            "Sizing mode",
+            ["Tiered Dollars ($0.50 / $1.00)", "Conservative Quarter-Kelly"],
+            horizontal=True,
+            index=0 if st.session_state["sizing_mode"].startswith("Tiered") else 1,
+        )
+
+    # -------------------------------------------------------------------------
+    # COMBINE MODEL & COMPUTE VERDICT (STEP 5 BREAK-EVEN GATE)
+    # -------------------------------------------------------------------------
+    confidence = "Low"
+    if sharp_prob_over is not None:
+        if "Tier 1" in anchor_tier_sel or "Pinnacle" in sharp_source_used:
+            confidence = "High"
         else:
-            verdict_key = "pass"
-            verdict_label = "PASS"
-            verdict_sub = f"{platform} · Low-end true chance ({true_low * 100:.1f}%) is below the {hurdle * 100:.1f}% hurdle."
-            biggest_risk = "Insufficient edge after platform fee and vig stripping."
+            confidence = "Medium"
+    if uncertainty_driver.startswith("Efficiency") and confidence == "High":
+        confidence = "Medium"
 
-    # Anchor short display
-    if eff_tier.startswith("Tier 1"):
-        anchor_short = "T1 Pin"
-    elif eff_tier.startswith("Tier 2"):
-        anchor_short = "T2 Backup"
-    else:
-        anchor_short = "T3 Missing"
+    # Market Sanity Check (>8% gap warning)
+    if sharp_prob_over is not None and proj_over_prob is not None:
+        gap = abs(proj_over_prob - sharp_prob_over) * 100.0
+        if gap > 8.0:
+            st.warning(f"Market Sanity Check ({gap:.1f}% gap between your projection and sharp odds): Ask yourself — what does the market know that I don't?")
 
-    edge_txt = f"{edge_pct:+.1f}%" if edge_pct is not None else "Missing"
-    edge_cls = "play" if (edge_pct is not None and edge_pct >= 0.5) else ("amber" if edge_pct is None else "muted")
-    true_txt = f"{true_low * 100:.1f}–{true_high * 100:.1f}%" if true_low is not None and true_high is not None else "Missing"
-    ev_txt = f"${dollar_ev:+.2f}" if suggested_stake > 0 else "$0.00"
-    ev_cls = "play" if dollar_ev > 0 else ("amber" if verdict_key == "missing" else "muted")
+    true_low: Optional[float] = None
+    true_high: Optional[float] = None
+    edge_pct: Optional[float] = None
+    verdict = "MISSING DATA"
+    badge_cls = "badge-missing"
+    suggested_stake = 0.0
+    ev_dollars = 0.0
 
-    # -------------------------------------------------------------------------
-    # Hero Verdict Card (2x3 mini-grid)
-    # -------------------------------------------------------------------------
-    hero_player = clean_player if clean_player else "Select a player"
-    hero_line = f"{platform_line:g}" if platform_line > 0 else "—"
+    if sharp_prob_over is not None:
+        base_p = sharp_prob_over if side == "Over" else (1.0 - sharp_prob_over)
+        # Apply modest role + env adjustments (in probability points)
+        net_adj = ((role_adj * 0.25) + (env_adj * 0.15)) / 100.0
+        adj_p = max(0.02, min(0.98, base_p + net_adj))
+        half_band = 0.015 if confidence == "High" else 0.028
+        true_low = max(0.01, adj_p - half_band)
+        true_high = min(0.99, adj_p + half_band)
+
+        # Gate uses LOW end of True % range
+        edge_pct = (true_low - hurdle_p) * 100.0
+        opp_low = max(0.01, (1.0 - adj_p) - half_band)
+
+        if true_low >= hurdle_p:
+            verdict = "PLAY"
+            badge_cls = "badge-play"
+            if st.session_state["sizing_mode"].startswith("Tiered"):
+                suggested_stake = st.session_state["stake_strong"] if confidence == "High" else st.session_state["stake_standard"]
+                if uncertainty_driver.startswith("Efficiency"):
+                    suggested_stake = min(suggested_stake, st.session_state["stake_standard"])
+            else:
+                dec = 1.0 / max(0.01, hurdle_p)
+                b = dec - 1.0
+                q = 1.0 - true_low
+                kelly = max(0.0, (b * true_low - q) / b) if b > 0 else 0.0
+                suggested_stake = min(st.session_state["daily_cap"], round(st.session_state["bankroll_total"] * kelly * 0.25, 2))
+            suggested_stake = min(suggested_stake, st.session_state["daily_cap"])
+            ev_dollars = suggested_stake * ((adj_p / hurdle_p) - 1.0)
+        elif opp_low >= hurdle_p:
+            verdict = f"FLIP TO {'UNDER' if side == 'Over' else 'OVER'}"
+            badge_cls = "badge-flip"
+        else:
+            verdict = "PASS"
+            badge_cls = "badge-pass"
+
+    # Hero Verdict Card (2×3 mini-grid)
     st.markdown(
         f"""
-        <div class="hero-card {verdict_key}">
+        <div class="hero-card">
           <div class="hero-top">
-            <span class="verdict-pill {verdict_key}">{verdict_label}</span>
-            <span class="conf-pill">Confidence: {confidence}</span>
+            <div>
+              <div style="font-size:1.05rem;font-weight:800;color:{TEXT_PRIMARY};">{html.escape(player_name or 'Select player')}</div>
+              <div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(side)} {prop_line:g} {html.escape(stat_label)} · {html.escape(platform)} {html.escape(platform_price_txt)}</div>
+            </div>
+            <div class="hero-badge {badge_cls}">{html.escape(verdict)}</div>
           </div>
-          <div class="hero-title">{hero_player} · {side} {hero_line} {stat_label}</div>
-          <div class="hero-sub">{verdict_sub}</div>
           <div class="mini-grid">
-            <div class="mini-tile">
-              <div class="mini-label">Hurdle</div>
-              <div class="mini-val">{hurdle * 100:.1f}%</div>
-            </div>
-            <div class="mini-tile">
-              <div class="mini-label">True %</div>
-              <div class="mini-val">{true_txt}</div>
-            </div>
-            <div class="mini-tile">
-              <div class="mini-label">Edge</div>
-              <div class="mini-val {edge_cls}">{edge_txt}</div>
-            </div>
-            <div class="mini-tile">
-              <div class="mini-label">Stake</div>
-              <div class="mini-val">${suggested_stake:.2f}</div>
-            </div>
-            <div class="mini-tile">
-              <div class="mini-label">$ EV</div>
-              <div class="mini-val {ev_cls}">{ev_txt}</div>
-            </div>
-            <div class="mini-tile">
-              <div class="mini-label">Anchor</div>
-              <div class="mini-val">{anchor_short}</div>
-            </div>
-          </div>
-          <div class="risk-box {verdict_key}">
-            <strong>Biggest risk:</strong> {biggest_risk}
+            <div class="mini-cell"><div class="mini-label">Hurdle</div><div class="mini-val">{hurdle_p*100:.1f}%</div></div>
+            <div class="mini-cell"><div class="mini-label">True %</div><div class="mini-val">{f"{true_low*100:.1f}–{true_high*100:.1f}%" if true_low is not None else "Missing"}</div></div>
+            <div class="mini-cell"><div class="mini-label">Edge</div><div class="mini-val" style="color:{ACCENT_LIME if (edge_pct or -1) > 0 else TEXT_PRIMARY};">{f"{edge_pct:+.1f}%" if edge_pct is not None else "—"}</div></div>
+            <div class="mini-cell"><div class="mini-label">Stake</div><div class="mini-val">{f"${suggested_stake:.2f}" if suggested_stake > 0 else "$0.00"}</div></div>
+            <div class="mini-cell"><div class="mini-label">$ EV</div><div class="mini-val" style="color:{ACCENT_LIME if ev_dollars > 0 else TEXT_PRIMARY};">{f"${ev_dollars:+.2f}" if ev_dollars != 0 else "$0.00"}</div></div>
+            <div class="mini-cell"><div class="mini-label">Anchor</div><div class="mini-val" style="font-size:0.82rem;">{html.escape(confidence)}</div></div>
           </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    if st.button("Save pick to log", type="primary", use_container_width=True):
-        if not clean_player:
-            st.warning("Pick or type a player name first.")
-        else:
-            new_row = {
-                "Date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    risk_text = st.text_input("Biggest risk (1 short sentence)", value="", placeholder="e.g., Blowout could cap 4th-quarter minutes.", key=f"slip_risk_{active_key}")
+
+    act1, act2 = st.columns(2)
+    with act1:
+        if st.button("Add to Results & SGP Check", type="primary", use_container_width=True, key=f"btn_save_res_{active_key}"):
+            rec = {
                 "Sport": sport,
-                "Matchup": matchup_choice,
-                "Player": clean_player,
+                "Matchup": sel_matchup_label,
+                "Player": player_name or "Unknown",
                 "Stat": stat_label,
                 "Side": side,
-                "Line": platform_line,
+                "Line": prop_line,
                 "Platform": platform,
-                "Hurdle %": round(hurdle * 100.0, 2),
-                "True %": round(true_low * 100.0, 1) if true_low is not None else None,
+                "Platform Implied %": f"{hurdle_p*100:.2f}%",
+                "hurdle_p": hurdle_p,
+                "true_low": true_low,
+                "true_high": true_high,
+                "Estimated True % Range": f"{true_low*100:.1f}–{true_high*100:.1f}%" if true_low is not None else "Missing",
+                "Edge %": f"{edge_pct:+.1f}%" if edge_pct is not None else "—",
+                "Confidence": confidence,
+                "Verdict": verdict,
+                "Suggested Stake": f"${suggested_stake:.2f}",
+                "$ EV": f"${ev_dollars:+.2f}",
+                "Anchor": sharp_source_used,
+                "Risk": risk_text or ("Line relies on unconfirmed inputs." if verdict == "MISSING DATA" else "Variance/game-script shift."),
+                "Wind": wind_note,
+                "Line Move": line_shift_note,
+            }
+            st.session_state["results_picks"].append(rec)
+            st.success("Added to **Results** tab!")
+    with act2:
+        if st.button("Log bet in CLV Tracker", use_container_width=True, key=f"btn_log_bet_{active_key}"):
+            entry_odds = sharp_over_val if side == "Over" else sharp_under_val
+            new_row = {
+                "Date": dt.date.today().isoformat(),
+                "Sport": sport,
+                "Matchup": sel_matchup_label,
+                "Player": player_name or "Unknown",
+                "Stat": stat_label,
+                "Side": side,
+                "Line": prop_line,
+                "Platform": platform,
+                "Hurdle %": round(hurdle_p * 100, 2),
+                "True % Low": round(true_low * 100, 1) if true_low is not None else None,
+                "True % High": round(true_high * 100, 1) if true_high is not None else None,
                 "Edge %": round(edge_pct, 1) if edge_pct is not None else None,
                 "Confidence": confidence,
-                "Anchor": anchor_short,
-                "Verdict": verdict_label,
+                "Verdict": verdict,
                 "Stake $": round(suggested_stake, 2),
-                "$ EV": round(dollar_ev, 2),
-                "Pinnacle Close (American)": "",
+                "Entry Odds": entry_odds,
+                "Pinnacle Close Odds": None,
                 "CLV %": None,
                 "Result": "Pending",
-                "Biggest Risk": biggest_risk,
+                "Notes": risk_text,
             }
             st.session_state["bet_log"] = pd.concat(
-                [pd.DataFrame([new_row]), st.session_state["bet_log"]], ignore_index=True
+                [st.session_state["bet_log"], pd.DataFrame([new_row])],
+                ignore_index=True,
             )
-            st.success(f"Saved {clean_player} {side} {hero_line} {stat_label} to Log.")
+            st.success("Logged in **Log** tab!")
 
-    # -------------------------------------------------------------------------
-    # STEP 1 DRAWER — CRITICAL FIX #2 (Always show manual Over/Under inputs!)
-    # -------------------------------------------------------------------------
-    with st.expander("Step 1 · Sharp Odds & Line Movement", expanded=False):
-        st.markdown(f"**Anchor:** {eff_tier} ({eff_source})")
-
-        st.selectbox(
-            "Anchor Tier",
-            ANCHOR_OPTIONS,
-            key=f"s1_tier_{active_prop_key}",
-            help="Leave on Auto to use live APIs, or pick a tier when typing sharp odds manually.",
-        )
-        st.selectbox(
-            "Source",
-            SOURCE_OPTIONS,
-            key=f"s1_src_{active_prop_key}",
-            help="Track where you checked the sharp two-way odds.",
-        )
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            st.number_input(
-                "Sharp Line",
-                min_value=0.0,
-                max_value=500.0,
-                step=0.5,
-                format="%.2f",
-                key=f"s1_line_{active_prop_key}",
-            )
-        with c2:
-            st.text_input(
-                "Over Odds",
-                placeholder="e.g. -112",
-                key=f"s1_over_{active_prop_key}",
-            )
-        with c3:
-            st.text_input(
-                "Under Odds",
-                placeholder="e.g. -108",
-                key=f"s1_under_{active_prop_key}",
-            )
-
-        if fair_over is not None and fair_under is not None:
-            st.markdown(
-                f'<div class="devig-strip">⚡ Stripped fair odds (Power method): '
-                f'<strong>Over {fair_over * 100:.1f}%</strong> · '
-                f'<strong>Under {fair_under * 100:.1f}%</strong></div>',
-                unsafe_allow_html=True,
-            )
-        else:
-            st.markdown(
-                '<div class="hint-box">Enter both Over and Under American odds (like <strong>-112</strong> and <strong>-108</strong>) to strip vig and update the Verdict card immediately.</div>',
-                unsafe_allow_html=True,
-            )
-
-        st.number_input(
-            "Opening line (track movement)",
-            min_value=0.0,
-            max_value=500.0,
-            step=0.5,
-            format="%.2f",
-            key=f"s1_open_{active_prop_key}",
-        )
-        if cur_open_line > 0 and cur_sharp_line > 0 and cur_open_line != cur_sharp_line:
-            shift = cur_sharp_line - cur_open_line
-            st.caption(f"Line movement: {cur_open_line:g} → {cur_sharp_line:g} ({shift:+.1f})")
-
-        if line_mismatch_flag:
-            note_txt = auto_prop.get("mismatch_note") or (
-                f"Sharp line ({cur_sharp_line:g}) differs from platform line ({platform_line:g})."
-            )
-            st.markdown(f'<div class="warn-box">⚠ Line check: {note_txt}</div>', unsafe_allow_html=True)
-
-        if platform_line > 0 and abs(platform_line - round(platform_line)) < 1e-6:
-            st.caption("Whole-number line: push risk is active if the player lands exactly on this number.")
-
-        # Market Sanity Check (>8% gap)
-        if has_sharp_anchor and fair_over is not None and model_prob_over is not None:
-            gap = abs(model_prob_over - fair_over) * 100.0
-            if gap > 8.0:
-                st.markdown(
-                    f'<div class="warn-box">⚠ Market Sanity Check ({gap:.1f}% gap): '
-                    'Ask yourself: what does the market know that I don\'t?</div>',
-                    unsafe_allow_html=True,
-                )
-
-    # -------------------------------------------------------------------------
-    # STEP 2 DRAWER — Role & Circles Off Helper
-    # -------------------------------------------------------------------------
-    with st.expander("Step 2 · Role & Usage Check", expanded=False):
-        if baseline_data:
-            st.markdown(
-                f"**{baseline_data['source']} baseline ({baseline_data['games']} valid games):** "
-                f"Last 10 avg **{baseline_data['l10_avg']:.2f}** · Season avg **{baseline_data['szn_avg']:.2f}** · "
-                f"Blended **{baseline_data['blend_proj']:.2f}**"
-            )
-        else:
-            st.markdown(f"**Free game-log baseline is {baseline_status} for this player right now.**")
-
-        ovr_on = st.checkbox(
-            "Override baseline with my own projection",
-            key=f"s2_ovr_on_{active_prop_key}",
-        )
-        if ovr_on:
-            st.number_input(
-                "My baseline projection",
-                min_value=0.0,
-                max_value=500.0,
-                value=float(platform_line or 0.0),
-                step=0.5,
-                key=f"s2_ovr_val_{active_prop_key}",
-            )
-
-        if sport == "NBA":
-            st.markdown(
-                '<div class="hint-box">'
-                '<strong>Circles Off NBA method:</strong> blend 75% last 10 / 25% season minutes, '
-                '50% last 10 / 50% season shot attempts per minute, and do not chase hot last-10 3P% '
-                '(regresses toward full season + half-weight last season + league-average cushion: '
-                '100 2s, 200 3s, 25 FTs). Avoid raw hit rates at extremes (18/20 ≈ 86%, 20/20 ≈ 92%).'
-                '</div>',
-                unsafe_allow_html=True,
-            )
-            st.checkbox(
-                "Leading scorer out 5+ games (+1.7 min / +11% shots/min boost)",
-                key=f"s2_vac_{active_prop_key}",
-            )
-        else:
-            st.markdown(
-                '<div class="hint-box">'
-                '<strong>NFL opportunity floors:</strong> QB ≥25 pass att · RB ≥10 carries · WR/TE ≥4 targets. '
-                'Check snap share, route participation, target share, TPRR, and red-zone usage.'
-                '</div>',
-                unsafe_allow_html=True,
-            )
-
-    # -------------------------------------------------------------------------
-    # STEP 3 DRAWER — CRITICAL FIX #1 (Keyed strictly to active_game_key!)
-    # -------------------------------------------------------------------------
-    with st.expander("Step 3 · Game Script & Wind", expanded=False):
-        s3_spread = st.number_input(
-            "Home team spread",
-            min_value=-40.0,
-            max_value=40.0,
-            value=def_spread,
-            step=0.5,
-            format="%.2f",
-            key=f"spread_{active_game_key}",
-        )
-        s3_total = st.number_input(
-            "Game total (O/U)",
-            min_value=20.0,
-            max_value=300.0,
-            value=def_total,
-            step=0.5,
-            format="%.2f",
-            key=f"total_{active_game_key}",
-        )
-        s3_home = st.text_input(
-            "Home team",
-            value=def_home,
-            key=f"home_team_{active_game_key}",
-        )
-
-        implied_home = (s3_total - s3_spread) / 2.0
-        implied_away = (s3_total + s3_spread) / 2.0
-        st.markdown(
-            f"**Implied team total:** {s3_home or 'Home'} **{implied_home:.1f}** · Away **{implied_away:.1f}**"
-        )
-
-        if sport == "NBA":
-            st.checkbox("Back-to-back game (0 days rest)", key=f"b2b_{active_game_key}")
-            if abs(s3_spread) >= 11.5:
-                st.caption("Blowout watch: 11.5+ spread trims starter minutes (−3% adjustment).")
-        else:
-            if is_dome:
-                st.caption("Stadium weather: Dome / indoor (no wind impact).")
-            elif wx_data:
-                wind_flag = "⚠ High wind (15+ mph)" if wind_mph >= 15.0 else "Normal wind"
-                st.caption(
-                    f"Stadium weather: {wind_mph:.1f} mph · {wx_data['temp_f']:.0f}°F · {wind_flag}"
-                )
-            else:
-                st.caption(f"Stadium weather: {wx_note}")
-
-        active_notes = []
-        if role_note_boost > 0:
-            active_notes.append(f"+{role_note_boost * 100:.0f}% star out usage boost")
-        if script_adj != 0:
-            active_notes.append(f"{script_adj * 100:+.0f}% script/weather filter")
-        st.caption("Active adjustments: " + (", ".join(active_notes) if active_notes else "None (neutral)"))
-
-    # -------------------------------------------------------------------------
-    # STEP 4 DRAWER — Range, Skew & Alternate-Line Ladder
-    # -------------------------------------------------------------------------
-    with st.expander("Step 4 · Range, Skew & Alternate Ladder", expanded=False):
-        if sport == "NFL" and stat_label == "Rushing Yards":
-            st.selectbox(
-                "RB workload shape",
-                ["Standard (0.56×)", "Workhorse 80+ ypg (0.42×)", "Committee <60 ypg (0.63×)"],
-                key=f"s4_rb_role_{active_prop_key}",
-            )
-        st.selectbox(
-            "Uncertainty driver",
-            ["Volume-driven", "Efficiency-driven"],
-            key=f"s4_driver_{active_prop_key}",
-            help="Efficiency-driven props swing wider — size down when unsure.",
-        )
-        st.markdown(f"**Spread multiplier:** {default_mult:.2f}× · {curve_desc}")
-
-        if adj_proj is not None and sd_val is not None and platform_line > 0:
-            med_val = lognormal_median(adj_proj, sd_val) if right_skewed else adj_proj
-            st.markdown(
-                f"Projected Average (Mean): **{adj_proj:.1f}** · Typical Game (Median): **{med_val:.1f}**"
-            )
-            step = 1.0 if platform_line < 20 else (2.5 if platform_line < 60 else 5.0)
-            ladder_rows = []
-            for delta in (-2, -1, 0, 1, 2):
-                ln = max(0.5, round((platform_line + delta * step) * 2.0) / 2.0)
-                po = prob_over_distribution(ln, adj_proj, sd_val, right_skewed)
-                ladder_rows.append(
-                    {
-                        "Line": ln,
-                        "True Over %": f"{po * 100:.1f}%",
-                        "Fair Over": prob_to_american(po),
-                        "Fair Under": prob_to_american(1.0 - po),
-                    }
-                )
-            st.dataframe(pd.DataFrame(ladder_rows), hide_index=True, use_container_width=True)
-        else:
-            st.caption("Add a baseline in Step 2 (or wait for free game logs) to see the Mean vs. Median ladder.")
-
-    # -------------------------------------------------------------------------
-    # Bankroll & Sizing Drawer
-    # -------------------------------------------------------------------------
-    with st.expander("Bankroll & Sizing", expanded=False):
-        st.session_state["sizing_mode"] = st.radio(
-            "Sizing style",
-            ["Tiered Dollar ($0.50 / $1.00)", "Conservative Kelly (25%)"],
-            index=0 if st.session_state["sizing_mode"].startswith("Tiered") else 1,
-            horizontal=True,
-        )
-        b1, b2 = st.columns(2)
-        with b1:
-            st.session_state["bankroll"] = st.number_input(
-                "Total bankroll ($)", 5.0, 50000.0, float(st.session_state["bankroll"]), 1.0
-            )
-            st.session_state["std_stake"] = st.number_input(
-                "Standard play ($)", 0.10, 5000.0, float(st.session_state["std_stake"]), 0.10
-            )
-        with b2:
-            st.session_state["strong_stake"] = st.number_input(
-                "Strong / High-conf ($)", 0.10, 5000.0, float(st.session_state["strong_stake"]), 0.10
-            )
-            st.session_state["daily_cap"] = st.number_input(
-                "Daily cap ($)", 0.50, 10000.0, float(st.session_state["daily_cap"]), 0.50
-            )
-
-    # -------------------------------------------------------------------------
-    # 3 Quick Spot-Check Questions
-    # -------------------------------------------------------------------------
-    with st.expander("Missing data? 3 quick spot-check questions", expanded=False):
-        st.markdown(
-            """
-1. **What are the exact two-way Over/Under odds on this line** from Pinnacle (The Odds API), DraftKings/FanDuel, Betwatch.io, WagerWise, PropCruncher, OddsPortal, or SportsGameOdds?
-2. **Has any starter or high-usage teammate been ruled out** (or placed on a minutes/snap limit) in the last 2 hours?
-3. **Is this a single-leg Kalshi play or part of a PrizePicks / Underdog slip**, and what is the exact posted line & payout hurdle?
-            """
+    # 3 Quick Questions helper
+    with st.expander("Need missing odds? 3 Quick Questions", expanded=False):
+        st.write(
+            "1. What are the exact **Over and Under odds** on Pinnacle, DraftKings, or FanDuel? "
+            "(Spot-check **Betwatch.io**, **WagerWise**, **PropCruncher**, **OddsPortal**, **SportsGameOdds**, or **The Odds API**.)\n"
+            "2. Is this player's **role or starting status** confirmed with no fresh injury news?\n"
+            "3. What is the **actual line** posted on Kalshi, PrizePicks, or Underdog right now?"
         )
 
 
 # =============================================================================
-# TAB 2: SLATE & SGP
+# TAB 3: RESULTS (EXACT 4-PART OUTPUT + STEP 6 SGP & 5-LEG CALCULATOR)
 # =============================================================================
-with tab_sgp:
-    st.markdown("### Saved Picks Summary")
-    log_df = st.session_state["bet_log"]
-    if log_df.empty:
-        st.info("No picks saved yet. Check a prop on the Slip tab and tap **Save pick to log**.")
+
+def render_results_tab() -> None:
+    picks: List[Dict[str, Any]] = st.session_state["results_picks"]
+
+    st.subheader("1) Summary Table")
+    if not picks:
+        st.info("No picks saved yet. Go to **Board** (tap **＋**) or **Slip** and click **Add to Results & SGP Check**.")
     else:
-        show_cols = ["Player", "Stat", "Side", "Line", "Hurdle %", "True %", "Edge %", "Confidence", "Verdict", "Stake $", "$ EV"]
-        existing = [c for c in show_cols if c in log_df.columns]
-        st.dataframe(log_df[existing].head(20), hide_index=True, use_container_width=True)
+        df_disp = pd.DataFrame(
+            [
+                {
+                    "Player / Prop": f"{p['Player']} — {p['Side']} {p['Line']:g} {p['Stat']}",
+                    "Platform Implied %": p["Platform Implied %"],
+                    "Estimated True % Range": p["Estimated True % Range"],
+                    "Edge %": p["Edge %"],
+                    "Confidence": p["Confidence"],
+                    "Verdict": p["Verdict"],
+                    "Suggested Stake": p["Suggested Stake"],
+                    "$ EV": p["$ EV"],
+                }
+                for p in picks
+            ]
+        )
+        st.dataframe(df_disp, hide_index=True, use_container_width=True)
+        if st.button("Clear Results list", key="clear_results_btn"):
+            st.session_state["results_picks"] = []
+            st.rerun()
 
-        st.markdown("#### Biggest Risk (latest picks)")
-        for _, r in log_df.head(5).iterrows():
-            st.markdown(f"- **{r['Player']} ({r['Side']} {r['Line']} {r['Stat']}):** {r['Biggest Risk']}")
-
-    st.markdown("### Step 6 · Same-Game Parlay & 5-Leg Check")
-    st.caption("Skipped lightly for single-leg plays (Kalshi / straight bets). Never let a parlay rescue a losing single.")
-
-    template = st.selectbox(
-        "Correlation template",
-        [
-            "Custom",
-            "NFL: Leading RB + Trailing QB/WR1",
-            "NBA: PG Assists + Roll-Man Points/Rebounds",
-        ],
-    )
-    if template == "NFL: Leading RB + Trailing QB/WR1":
-        default_script = "One team controls the clock with the run while the trailing team throws to catch up."
-    elif template == "NBA: PG Assists + Roll-Man Points/Rebounds":
-        default_script = "Heavy pick-and-roll volume feeds both the point guard's assists and the big man's finishes."
+    st.subheader("2) Same-Game Parlay & Multi-Leg Check")
+    if len(picks) <= 1:
+        st.caption("Skipped for single-leg plays (Kalshi / straight bets). Add 2+ picks to check correlation and multi-leg math.")
     else:
-        default_script = ""
+        tpl_name = st.selectbox("Correlation template", list(CORRELATION_TEMPLATES.keys()), key="sgp_tpl")
+        tpl = CORRELATION_TEMPLATES[tpl_name]
+        st.caption(f"No Filler Leans reminder: never let a parlay rescue a losing single leg. {tpl['hint']}")
+        game_script = st.text_input("1-sentence game script", value=tpl["script"], key=f"sgp_script_{tpl_name}")
 
-    game_script = st.text_input("1-sentence game script", value=default_script, placeholder="State who leads and how pace plays out.")
-    st.caption("Reminder: **No Filler Leans** — every leg must pass Step 5 on its own.")
-
-    n_legs = st.slider("Number of legs to check", 2, 5, 2)
-    hurts_count = 0
-    combined_prob = 1.0
-    for i in range(1, n_legs + 1):
-        with st.container():
-            lc1, lc2, lc3 = st.columns([2, 1, 1])
-            with lc1:
-                leg_name = st.text_input(f"Leg {i}", placeholder="Player + Prop", key=f"sgp_name_{i}")
-            with lc2:
-                leg_fit = st.selectbox("Fit", ["Adds", "Neutral", "Hurts"], key=f"sgp_fit_{i}")
-            with lc3:
-                leg_p = st.number_input("Low %", 10.0, 95.0, 55.0, 0.5, key=f"sgp_p_{i}")
-            st.text_input(f"Why (1 sentence)", placeholder="How it fits the game script", key=f"sgp_why_{i}")
-            if leg_fit == "Hurts":
+        hurts_count = 0
+        for idx, p in enumerate(picks):
+            sc1, sc2 = st.columns([1.2, 2.8])
+            with sc1:
+                tag = st.selectbox(
+                    f"{p['Player']}",
+                    ["Neutral", "Adds", "Hurts"],
+                    key=f"sgp_tag_{idx}",
+                )
+            with sc2:
+                st.text_input(
+                    "1-sentence reason",
+                    value="",
+                    placeholder=f"Why this leg helps or hurts: {game_script or 'your game script'}",
+                    key=f"sgp_reason_{idx}",
+                )
+            if tag == "Hurts":
                 hurts_count += 1
-            combined_prob *= leg_p / 100.0
+        if hurts_count >= 2:
+            st.warning(f"Correlation warning: **{hurts_count} legs Hurt** each other under this game script. Consider cutting conflicting legs.")
 
-    payout_mult = st.number_input("Actual slip payout multiplier (e.g., 3.0x, 10.0x, 20.0x)", 1.5, 100.0, 3.0, 0.5)
-    breakeven_slip = 1.0 / payout_mult
-    if hurts_count >= 2:
-        st.warning(f"⚠ {hurts_count} legs Hurt each other under this game script. Consider cutting a leg.")
-    st.markdown(
-        f"**Naive independent hit %:** {combined_prob * 100:.2f}% · "
-        f"**Payout break-even %:** {breakeven_slip * 100:.2f}% "
-        "(Note: sportsbooks and DFS apps trim correlated payouts.)"
-    )
-    if game_script:
-        st.caption(f"Script locked: {game_script}")
-
-
-# =============================================================================
-# TAB 3: LIVE FEED
-# =============================================================================
-with tab_feed:
-    feed_sport = st.radio("Feed sport", ["NBA", "NFL"], horizontal=True, key="feed_sport_radio")
-    f_tab1, f_tab2, f_tab3 = st.tabs(["Scores", "Injuries", "Kalshi"])
-
-    with f_tab1:
-        sb_rows, sb_status = fetch_espn_scoreboard(feed_sport)
-        st.caption(f"ESPN scoreboard status: {sb_status}")
-        if sb_rows:
-            st.dataframe(pd.DataFrame(sb_rows), hide_index=True, use_container_width=True)
-        else:
-            st.info("No live scoreboard games found right now.")
-
-    with f_tab2:
-        inj_rows, inj_status = fetch_espn_injuries(feed_sport)
-        st.caption(f"ESPN injury report status: {inj_status}")
-        filter_q = st.text_input("Filter team or player", "", key="inj_filter")
-        if inj_rows:
-            idf = pd.DataFrame(inj_rows)
-            if filter_q:
-                m = (
-                    idf["Team"].str.contains(filter_q, case=False, na=False)
-                    | idf["Player"].str.contains(filter_q, case=False, na=False)
+        # 5-leg / Multi-leg Combination Calculator
+        with st.expander("Multi-Leg / 5-Leg Combination Calculator", expanded=True):
+            leg_probs = [p["true_low"] for p in picks if p.get("true_low") is not None]
+            payout_mult = st.number_input("Platform payout multiplier (e.g. 10x for 5-Flex)", 1.5, 100.0, 10.0, 0.5, key="sgp_mult")
+            breakeven_combo = 1.0 / payout_mult
+            if len(leg_probs) >= 2:
+                naive_p = 1.0
+                for lp in leg_probs[:5]:
+                    naive_p *= lp
+                st.write(
+                    f"- **Naive independent combined hit %** (low-end × together, {min(len(leg_probs), 5)} legs): **{naive_p*100:.2f}%**\n"
+                    f"- **Actual payout break-even %:** **{breakeven_combo*100:.2f}%**"
                 )
-                idf = idf[m]
-            st.dataframe(idf.head(60), hide_index=True, use_container_width=True)
-        else:
-            st.info("No injury rows loaded.")
+                st.caption("Note: Sportsbooks and DFS apps trim payouts when legs are positively correlated.")
+            else:
+                st.caption("Add at least 2 picks with sharp odds to calculate combined hit probability.")
 
-    with f_tab3:
-        k_search = st.text_input("Search Kalshi markets", "", placeholder="e.g. Lakers, Chiefs, points", key="k_search")
-        k_rows, k_status = fetch_kalshi_markets(k_search)
-        st.caption(f"Kalshi status: {k_status} (combo tickers, empty asks, and zero-volume rows hidden)")
-        if k_rows:
-            st.dataframe(pd.DataFrame(k_rows).head(40), hide_index=True, use_container_width=True)
-        else:
-            st.info("No matching liquid Kalshi markets found right now.")
+    st.subheader("3) Missing Data Checklist & 3 Quick Questions")
+    missing_items = [
+        f"**{p['Player']}** — missing sharp odds anchor"
+        for p in picks
+        if p["Verdict"] == "MISSING DATA"
+    ]
+    if missing_items:
+        for mi in missing_items:
+            st.warning(mi)
+    else:
+        st.write("All saved picks have a sharp odds anchor loaded." if picks else "No picks queued yet.")
+    st.write(
+        "Quick checks before betting: spot-check **Betwatch.io**, **WagerWise**, **PropCruncher**, **OddsPortal**, **SportsGameOdds**, or **The Odds API**.\n"
+        "1. Do any legs show fresh **injury or starting-lineup news**?\n"
+        "2. Did the **Pinnacle line** move sharply since you pulled odds?\n"
+        "3. Is your **exact platform line** still available at the same price?"
+    )
+
+    st.subheader("4) Biggest Risk")
+    if not picks:
+        st.caption("Risks appear here once you add picks from Slip.")
+    else:
+        for p in picks:
+            st.write(f"- **{p['Player']} ({p['Side']} {p['Line']:g} {p['Stat']}):** {p['Risk']}")
 
 
 # =============================================================================
-# TAB 4: LOG (CLV & CALIBRATION + CSV BACKUP/RESTORE)
+# TAB 4: LOG (POST-BET CLV & CALIBRATION LOG + CSV BACKUP)
 # =============================================================================
-with tab_log:
-    st.markdown("### Post-Bet CLV & Calibration Log")
-    lc_a, lc_b = st.columns(2)
-    with lc_a:
-        csv_bytes = st.session_state["bet_log"].to_csv(index=False).encode("utf-8")
+
+def render_log_tab() -> None:
+    st.subheader("Post-Bet CLV & Calibration Log")
+    log_df: pd.DataFrame = st.session_state["bet_log"]
+
+    u1, u2 = st.columns(2)
+    with u1:
+        csv_bytes = log_df.to_csv(index=False).encode("utf-8")
         st.download_button(
             "Download Log (CSV)",
             data=csv_bytes,
-            file_name="prop_analyst_log.csv",
+            file_name="prop_analyst_clv_log.csv",
             mime="text/csv",
             use_container_width=True,
         )
-    with lc_b:
+    with u2:
         uploaded = st.file_uploader("Upload Saved Log (CSV)", type=["csv"], label_visibility="collapsed")
         if uploaded is not None:
             try:
                 loaded_df = pd.read_csv(io.BytesIO(uploaded.read()))
-                for col in LOG_COLUMNS:
+                for col in DEFAULT_LOG_COLUMNS:
                     if col not in loaded_df.columns:
                         loaded_df[col] = None
-                st.session_state["bet_log"] = loaded_df[LOG_COLUMNS]
-                st.success(f"Restored {len(loaded_df)} saved pick(s).")
+                st.session_state["bet_log"] = loaded_df[DEFAULT_LOG_COLUMNS]
+                log_df = st.session_state["bet_log"]
+                st.success(f"Restored {len(log_df)} logged bets.")
             except Exception:
-                st.error("Could not read that CSV file.")
+                st.error("Could not read that CSV file. Make sure it came from this app.")
 
-    if st.session_state["bet_log"].empty:
-        st.info("Your bet log is empty. Save picks from the Slip tab or upload a previous CSV backup.")
-    else:
-        edited = st.data_editor(
-            st.session_state["bet_log"],
-            use_container_width=True,
-            hide_index=True,
-            num_rows="dynamic",
-            column_config={
-                "Result": st.column_config.SelectboxColumn("Result", options=["Pending", "Win", "Loss", "Push"]),
-            },
-            key="log_editor",
-        )
-        # Recompute CLV % when Pinnacle Close is entered
-        if "Pinnacle Close (American)" in edited.columns and "Hurdle %" in edited.columns:
-            clvs: List[Optional[float]] = []
-            for _, row in edited.iterrows():
-                close_odds = parse_american_odds(row.get("Pinnacle Close (American)"))
-                close_imp = american_to_implied(close_odds)
-                hurdle_pct = safe_float(row.get("Hurdle %"), 0.0)
-                if close_imp is not None and hurdle_pct > 0:
-                    clvs.append(round((close_imp * 100.0) - hurdle_pct, 2))
-                else:
-                    clvs.append(None)
-            edited["CLV %"] = clvs
-        st.session_state["bet_log"] = edited
+    if log_df.empty:
+        st.info("No bets logged yet. Tap **Log bet in CLV Tracker** on the **Slip** tab after checking a pick.")
+        return
 
-        settled = edited[edited["Result"].isin(["Win", "Loss", "Push"])]
-        if not settled.empty:
-            cal = (
-                settled.groupby("Confidence")["Result"]
-                .agg(
-                    Picks="count",
-                    Wins=lambda s: int((s == "Win").sum()),
+    edited = st.data_editor(
+        log_df,
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "Result": st.column_config.SelectboxColumn("Result", options=["Pending", "Win", "Loss", "Push"]),
+            "Confidence": st.column_config.SelectboxColumn("Confidence", options=["Low", "Medium", "High"]),
+        },
+        key="log_editor",
+    )
+
+    # Recompute CLV % automatically whenever Entry & Pinnacle Close odds are filled
+    clv_list = []
+    for _, row in edited.iterrows():
+        e_o = row.get("Entry Odds")
+        c_o = row.get("Pinnacle Close Odds")
+        try:
+            ev_f = float(e_o) if pd.notna(e_o) else None
+            cv_f = float(c_o) if pd.notna(c_o) else None
+        except Exception:
+            ev_f, cv_f = None, None
+        val = calc_clv_pct(ev_f, cv_f)
+        clv_list.append(round(val, 2) if val is not None else None)
+    edited["CLV %"] = clv_list
+    st.session_state["bet_log"] = edited
+
+    # Calibration summary
+    settled = edited[edited["Result"].isin(["Win", "Loss"])]
+    if not settled.empty:
+        st.markdown("#### Calibration by Confidence")
+        cal_rows = []
+        for lvl in ("High", "Medium", "Low"):
+            sub = settled[settled["Confidence"] == lvl]
+            if not sub.empty:
+                wins = int((sub["Result"] == "Win").sum())
+                total_g = len(sub)
+                avg_clv = pd.to_numeric(sub["CLV %"], errors="coerce").dropna().mean()
+                cal_rows.append(
+                    {
+                        "Confidence": lvl,
+                        "Record": f"{wins}-{total_g - wins}",
+                        "Win Rate": f"{(wins / total_g) * 100:.1f}%",
+                        "Avg CLV %": f"{avg_clv:+.2f}%" if pd.notna(avg_clv) else "—",
+                    }
                 )
-                .reset_index()
-            )
-            cal["Win %"] = (cal["Wins"] / cal["Picks"] * 100.0).round(1)
-            st.markdown("#### Calibration (Low / Medium / High)")
-            st.dataframe(cal, hide_index=True, use_container_width=True)
+        if cal_rows:
+            st.dataframe(pd.DataFrame(cal_rows), hide_index=True, use_container_width=True)
+
+
+# =============================================================================
+# MAIN APP FLOW
+# =============================================================================
+
+def main() -> None:
+    init_state()
+    inject_css()
+
+    sport = st.session_state["sport"]
+    games, games_status = fetch_upcoming_games(sport)
+    _, kalshi_status = fetch_kalshi_markets(sport)
+    _, sgo_status = fetch_sgo_dfs_lines(sport)
+    _, espn_status = fetch_espn_teams(sport)
+
+    render_top_header(games_status, kalshi_status, sgo_status, espn_status)
+    render_nav_tabs()
+
+    tab = st.session_state["active_tab"]
+    if tab == "Board":
+        render_board_tab(games, games_status)
+    elif tab == "Slip":
+        render_slip_tab(games)
+    elif tab == "Results":
+        render_results_tab()
+    elif tab == "Log":
+        render_log_tab()
+
+
+if __name__ == "__main__":
+    main()
