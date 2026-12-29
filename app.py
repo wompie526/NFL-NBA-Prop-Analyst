@@ -1201,8 +1201,8 @@ def fetch_espn_teams(sport: str) -> Tuple[Dict[str, str], str]:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def fetch_espn_roster(sport: str, team_abbr: str) -> List[str]:
-    """Fetch active roster for one team from ESPN public API."""
+def fetch_espn_roster_map(sport: str, team_abbr: str) -> Dict[str, str]:
+    """Fetch active roster mapped as {full_name: espn_athlete_id} from ESPN public API."""
     teams_map, _ = fetch_espn_teams(sport)
     tid = teams_map.get(team_abbr.upper())
     if not tid:
@@ -1210,28 +1210,206 @@ def fetch_espn_roster(sport: str, team_abbr: str) -> List[str]:
         alt_map = {"WAS": "WSH", "NOP": "NO", "UTA": "UTAH", "GSW": "GS", "SAS": "SA", "NYK": "NY"}
         tid = teams_map.get(alt_map.get(team_abbr.upper(), ""), "")
     if not tid:
-        return []
+        return {}
     path_sport, league = SPORT_TO_ESPN.get(sport, ("basketball", "nba"))
     url = f"https://site.api.espn.com/apis/site/v2/sports/{path_sport}/{league}/teams/{tid}/roster"
     try:
         r = requests.get(url, timeout=10)
         if r.status_code != 200:
-            return []
+            return {}
         athletes = r.json().get("athletes", []) or []
-        names: List[str] = []
+        roster: Dict[str, str] = {}
         for entry in athletes:
             if isinstance(entry, dict) and "items" in entry:
                 for sub in entry.get("items", []) or []:
                     fn = sub.get("fullName") or sub.get("displayName")
+                    aid = sub.get("id")
                     if fn:
-                        names.append(str(fn))
+                        roster[str(fn)] = str(aid) if aid is not None else ""
             elif isinstance(entry, dict):
                 fn = entry.get("fullName") or entry.get("displayName")
+                aid = entry.get("id")
                 if fn:
-                    names.append(str(fn))
-        return sorted(set(names))
+                    roster[str(fn)] = str(aid) if aid is not None else ""
+        return roster
     except Exception:
-        return []
+        return {}
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def fetch_espn_roster(sport: str, team_abbr: str) -> List[str]:
+    """Fetch active roster names for one team from ESPN public API."""
+    return sorted(set(fetch_espn_roster_map(sport, team_abbr).keys()))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def search_espn_nba_athlete_id(player_name: str) -> str:
+    """Resolve an NBA player's ESPN athlete_id via ESPN public search."""
+    if not player_name:
+        return ""
+    pnorm = normalize_name(player_name)
+    try:
+        r = requests.get(
+            "https://site.web.api.espn.com/apis/common/v3/search",
+            params={"query": player_name, "limit": 8, "type": "player"},
+            timeout=8,
+        )
+        if r.status_code != 200:
+            return ""
+        items = r.json().get("items", []) or []
+        for it in items:
+            league = str(it.get("league", "") or "").lower()
+            sport = str(it.get("sport", "") or "").lower()
+            if sport and sport != "basketball":
+                continue
+            if league and league != "nba":
+                continue
+            dn = str(it.get("displayName") or it.get("name") or "")
+            if normalize_name(dn) == pnorm and it.get("id"):
+                return str(it["id"])
+        for it in items:
+            if str(it.get("sport", "") or "").lower() in ("", "basketball") and it.get("id"):
+                return str(it["id"])
+    except Exception:
+        pass
+    return ""
+
+
+def _parse_made_att(val: Any) -> Tuple[float, float]:
+    """Parse ESPN made-attempted strings like '2-5' into (made, attempted)."""
+    if val is None:
+        return 0.0, 0.0
+    s = str(val).strip()
+    if "-" in s:
+        parts = s.split("-", 1)
+        try:
+            return float(parts[0]), float(parts[1])
+        except Exception:
+            return 0.0, 0.0
+    try:
+        return float(s), 0.0
+    except Exception:
+        return 0.0, 0.0
+
+
+def _stat_from_espn_row(row_map: Dict[str, Any], stat_label: str) -> Optional[float]:
+    def _num(k: str) -> float:
+        try:
+            return float(str(row_map.get(k, "0")).strip())
+        except Exception:
+            return 0.0
+
+    if stat_label == "Points":
+        return _num("PTS")
+    if stat_label == "Rebounds":
+        return _num("REB")
+    if stat_label == "Assists":
+        return _num("AST")
+    if stat_label == "Blocks":
+        return _num("BLK")
+    if stat_label == "Steals":
+        return _num("STL")
+    if stat_label == "Threes":
+        fg3m, _ = _parse_made_att(row_map.get("3PT"))
+        return fg3m
+    if stat_label == "PRA":
+        return _num("PTS") + _num("REB") + _num("AST")
+    return None
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_espn_nba_gamelog(athlete_id: str, stat_label: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Primary NBA game-log source: ESPN public athlete gamelog API (Streamlit Cloud friendly)."""
+    if not athlete_id:
+        return None, "Could not match player ID on ESPN"
+    url = f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{athlete_id}/gamelog"
+    try:
+        r = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            return None, f"ESPN returned status {r.status_code}"
+        data = r.json() or {}
+    except Exception:
+        return None, "ESPN gamelog timed out"
+
+    labels = [str(x).upper() for x in (data.get("labels") or [])]
+    if not labels:
+        return None, "ESPN returned no stat columns yet"
+
+    rows: List[Dict[str, Any]] = []
+    # Collect regular-season events first (skip preseason type 1)
+    season_types = data.get("seasonTypes") or []
+    for stype in season_types:
+        st_name = str(stype.get("displayName", "") or "").lower()
+        if "preseason" in st_name:
+            continue
+        for cat in stype.get("categories") or []:
+            for ev in cat.get("events") or []:
+                stats_arr = ev.get("stats") or []
+                if len(stats_arr) != len(labels):
+                    continue
+                rmap = {labels[i]: stats_arr[i] for i in range(len(labels))}
+                min_raw = str(rmap.get("MIN", "0") or "0")
+                try:
+                    min_val = float(min_raw.split(":")[0]) if ":" in min_raw else float(min_raw)
+                except Exception:
+                    min_val = 0.0
+                # Exclude injury-shortened exits (< 8 min)
+                if min_val < 8.0:
+                    continue
+                stat_val = _stat_from_espn_row(rmap, stat_label)
+                if stat_val is None:
+                    continue
+                _, fga = _parse_made_att(rmap.get("FG"))
+                fg3m, fg3a = _parse_made_att(rmap.get("3PT"))
+                rows.append(
+                    {
+                        "min": min_val,
+                        "stat": stat_val,
+                        "fga": fga,
+                        "fg3m": fg3m,
+                        "fg3a": fg3a,
+                    }
+                )
+
+    if not rows:
+        return None, "No qualifying NBA games (≥8 min) found on ESPN"
+
+    last10 = rows[:10]
+    def _mean(vals: List[float]) -> float:
+        return sum(vals) / len(vals) if vals else 0.0
+
+    def _sd(vals: List[float]) -> float:
+        if len(vals) < 2:
+            return 0.0
+        m = _mean(vals)
+        return math.sqrt(sum((v - m) ** 2 for v in vals) / (len(vals) - 1))
+
+    s10_vals = [x["stat"] for x in last10]
+    szn_vals = [x["stat"] for x in rows]
+    min10_vals = [x["min"] for x in last10]
+    minszn_vals = [x["min"] for x in rows]
+    fga10_rate = sum(x["fga"] for x in last10) / max(1.0, sum(min10_vals))
+    fgaszn_rate = sum(x["fga"] for x in rows) / max(1.0, sum(minszn_vals))
+
+    return (
+        {
+            "l10_mean": _mean(s10_vals),
+            "l10_sd": _sd(s10_vals),
+            "szn_mean": _mean(szn_vals),
+            "l10_min": _mean(min10_vals),
+            "szn_min": _mean(minszn_vals),
+            "vol_l10": fga10_rate,
+            "vol_szn": fgaszn_rate,
+            "games_l10": len(last10),
+            "games_szn": len(rows),
+            "source": "ESPN",
+        },
+        f"Loaded {len(last10)} recent games ({len(rows)} season games) from ESPN",
+    )
 
 
 def get_matchup_players(sport: str, away_team: str, home_team: str) -> List[str]:
@@ -1253,47 +1431,196 @@ def get_matchup_players(sport: str, away_team: str, home_team: str) -> List[str]
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_nba_last10_avg(player_name: str, stat_label: str) -> Optional[Dict[str, float]]:
-    """Optional free NBA game logs via nba_api (excluding exits < 8 min)."""
-    if not HAS_NBA_API or not player_name:
-        return None
+def fetch_nba_last10_avg(
+    player_name: str,
+    stat_label: str,
+    away_team: str = "",
+    home_team: str = "",
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Fetch NBA game logs (ESPN primary, short-timeout nba_api fallback). Excludes exits < 8 min."""
+    if not player_name:
+        return None, "Pick a player first"
+
+    # 1) Primary: ESPN public gamelog API (fast & works reliably on Streamlit Cloud)
+    pnorm = normalize_name(player_name)
+    athlete_id = ""
+    for tm in (away_team, home_team):
+        if not tm:
+            continue
+        rmap = fetch_espn_roster_map("NBA", short_team(tm))
+        for rname, rid in rmap.items():
+            if normalize_name(rname) == pnorm and rid:
+                athlete_id = rid
+                break
+        if athlete_id:
+            break
+    if not athlete_id:
+        athlete_id = search_espn_nba_athlete_id(player_name)
+
+    espn_info, espn_msg = fetch_espn_nba_gamelog(athlete_id, stat_label)
+    if espn_info:
+        return espn_info, espn_msg
+
+    # 2) Secondary fallback: nba_api with short 4-second timeout
+    if HAS_NBA_API:
+        try:
+            matches = nba_static_players.find_players_by_full_name(player_name)
+            if matches:
+                pid = matches[0]["id"]
+                gl = playergamelog.PlayerGameLog(player_id=pid, timeout=4)
+                df = gl.get_data_frames()[0]
+                if not df.empty:
+                    df["MIN_NUM"] = pd.to_numeric(df["MIN"], errors="coerce").fillna(0)
+                    df = df[df["MIN_NUM"] >= 8.0]
+                    if not df.empty:
+                        last10 = df.head(10)
+                        col_map = {
+                            "Points": "PTS", "Rebounds": "REB", "Assists": "AST",
+                            "Threes": "FG3M", "Blocks": "BLK", "Steals": "STL",
+                        }
+                        if stat_label == "PRA":
+                            s10 = (last10["PTS"] + last10["REB"] + last10["AST"]).astype(float)
+                            szn = (df["PTS"] + df["REB"] + df["AST"]).astype(float)
+                        else:
+                            col = col_map.get(stat_label)
+                            if not col or col not in df.columns:
+                                return None, f"Stat {stat_label} not available in fallback logs"
+                            s10 = last10[col].astype(float)
+                            szn = df[col].astype(float)
+                        fga10 = pd.to_numeric(last10["FGA"], errors="coerce").fillna(0).sum() if "FGA" in last10.columns else 0.0
+                        fgaszn = pd.to_numeric(df["FGA"], errors="coerce").fillna(0).sum() if "FGA" in df.columns else 0.0
+                        return (
+                            {
+                                "l10_mean": float(s10.mean()),
+                                "l10_sd": float(s10.std()) if len(s10) > 1 else 0.0,
+                                "szn_mean": float(szn.mean()),
+                                "l10_min": float(last10["MIN_NUM"].mean()),
+                                "szn_min": float(df["MIN_NUM"].mean()),
+                                "vol_l10": float(fga10 / max(1.0, last10["MIN_NUM"].sum())),
+                                "vol_szn": float(fgaszn / max(1.0, df["MIN_NUM"].sum())),
+                                "games_l10": int(len(last10)),
+                                "games_szn": int(len(df)),
+                                "source": "NBA Stats",
+                            },
+                            f"Loaded {len(last10)} recent games ({len(df)} season games) from backup NBA Stats feed",
+                        )
+        except Exception:
+            pass
+
+    return None, f"{espn_msg} (backup NBA Stats feed also unavailable)"
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_nfl_last10_avg(player_name: str, stat_label: str) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Optional free NFL game logs via nflreadpy (graceful fallback if unavailable)."""
+    if not HAS_NFLREADPY or not player_name:
+        return None, "NFL game logs not available right now"
     try:
-        matches = nba_static_players.find_players_by_full_name(player_name)
-        if not matches:
-            return None
-        pid = matches[0]["id"]
-        gl = playergamelog.PlayerGameLog(player_id=pid, timeout=10)
-        df = gl.get_data_frames()[0]
+        season = dt.date.today().year
+        if dt.date.today().month <= 2:
+            season -= 1
+        df = nflreadpy.load_player_stats(seasons=[season])
+        if df is None:
+            return None, "No NFL stats returned yet"
+        if hasattr(df, "to_pandas"):
+            df = df.to_pandas()
         if df.empty:
-            return None
-        df["MIN_NUM"] = pd.to_numeric(df["MIN"], errors="coerce").fillna(0)
-        df = df[df["MIN_NUM"] >= 8.0]
-        if df.empty:
-            return None
-        last10 = df.head(10)
+            return None, "No NFL games found for this season"
+
+        pnorm = normalize_name(player_name)
+        name_col = "player_display_name" if "player_display_name" in df.columns else ("player_name" if "player_name" in df.columns else None)
+        if not name_col:
+            return None, "Could not match NFL player name column"
+
+        sub = df[df[name_col].astype(str).map(normalize_name) == pnorm].copy()
+        if sub.empty:
+            return None, f"No {season} NFL game logs found for {player_name}"
+
+        if "week" in sub.columns:
+            sub = sub.sort_values("week", ascending=False)
+
         col_map = {
-            "Points": "PTS", "Rebounds": "REB", "Assists": "AST",
-            "Threes": "FG3M", "Blocks": "BLK", "Steals": "STL",
+            "Pass Yds": "passing_yards",
+            "Rush Yds": "rushing_yards",
+            "Rec Yds": "receiving_yards",
+            "Receptions": "receptions",
+            "Pass Att": "attempts",
+            "Carries": "carries",
         }
-        if stat_label == "PRA":
-            s10 = (last10["PTS"] + last10["REB"] + last10["AST"]).astype(float)
-            szn = (df["PTS"] + df["REB"] + df["AST"]).astype(float)
+        if stat_label == "TDs":
+            td_cols = [c for c in ("rushing_tds", "receiving_tds", "passing_tds") if c in sub.columns]
+            if not td_cols:
+                return None, "TD stat column unavailable"
+            series_all = sub[td_cols].apply(pd.to_numeric, errors="coerce").fillna(0).sum(axis=1).astype(float)
         else:
             col = col_map.get(stat_label)
-            if not col or col not in df.columns:
-                return None
-            s10 = last10[col].astype(float)
-            szn = df[col].astype(float)
-        return {
-            "l10_mean": float(s10.mean()),
-            "l10_sd": float(s10.std()) if len(s10) > 1 else 0.0,
-            "szn_mean": float(szn.mean()),
-            "l10_min": float(last10["MIN_NUM"].mean()),
-            "szn_min": float(df["MIN_NUM"].mean()),
-            "games_l10": float(len(last10)),
-        }
+            if not col or col not in sub.columns:
+                return None, f"{stat_label} not available in NFL logs"
+            series_all = pd.to_numeric(sub[col], errors="coerce").fillna(0).astype(float)
+
+        s10 = series_all.head(10)
+        return (
+            {
+                "l10_mean": float(s10.mean()),
+                "l10_sd": float(s10.std()) if len(s10) > 1 else 0.0,
+                "szn_mean": float(series_all.mean()),
+                "l10_min": 0.0,
+                "szn_min": 0.0,
+                "vol_l10": 0.0,
+                "vol_szn": 0.0,
+                "games_l10": int(len(s10)),
+                "games_szn": int(len(series_all)),
+                "source": "nflreadpy",
+            },
+            f"Loaded {len(s10)} recent games ({len(series_all)} season games) from nflreadpy",
+        )
     except Exception:
-        return None
+        return None, "Could not load NFL logs right now"
+
+
+def _auto_load_player_logs_into_state(
+    sport: str,
+    active_key: str,
+    player_name: str,
+    stat_label: str,
+    prop_line: float,
+    away_team: str = "",
+    home_team: str = "",
+    force: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Fetch & store game logs once per sport+player+stat key, pre-filling Step 2 & Step 4."""
+    if not player_name:
+        return None, ""
+    player_stat_key = f"{active_key}_{normalize_name(player_name)}_{stat_label}"
+    attempt_flag = f"logs_auto_attempted_{player_stat_key}"
+    loaded_logs_key = f"nba_logs_{player_stat_key}"
+    msg_key = f"nba_logs_msg_{player_stat_key}"
+
+    if not force and st.session_state.get(attempt_flag):
+        return st.session_state.get(loaded_logs_key), st.session_state.get(msg_key, "")
+
+    st.session_state[attempt_flag] = True
+    if sport == "NBA":
+        info, msg = fetch_nba_last10_avg(player_name, stat_label, away_team, home_team)
+    else:
+        info, msg = fetch_nfl_last10_avg(player_name, stat_label)
+
+    st.session_state[msg_key] = msg
+    if info:
+        st.session_state[loaded_logs_key] = info
+        if sport == "NBA":
+            st.session_state[f"co_m10_{player_stat_key}"] = round(float(info["l10_min"]), 1)
+            st.session_state[f"co_mszn_{player_stat_key}"] = round(float(info["szn_min"]), 1)
+            st.session_state[f"co_v10_{player_stat_key}"] = round(float(info.get("vol_l10", 0.0)), 2)
+            st.session_state[f"co_vszn_{player_stat_key}"] = round(float(info.get("vol_szn", 0.0)), 2)
+        blended_mean = round(0.5 * float(info["l10_mean"]) + 0.5 * float(info["szn_mean"]), 2)
+        st.session_state[f"s4_mean_{player_stat_key}_{prop_line}"] = blended_mean
+        if float(info.get("l10_sd", 0.0)) > 0:
+            st.session_state[f"s4_sd_{player_stat_key}"] = round(max(0.5, float(info["l10_sd"])), 1)
+        return info, msg
+
+    st.session_state.pop(loaded_logs_key, None)
+    return None, msg
 
 
 # =============================================================================
@@ -1818,9 +2145,12 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
         with row_r:
             btn_key = f"add_{idx}_{c['event_id']}_{normalize_name(c['player'])}_{c['stat_key']}_{c['line']}"
             if st.button("＋", use_container_width=True, key=btn_key, help="Send this prop straight to Slip"):
+                gm_obj = next((g for g in games if g["event_id"] == c["event_id"]), None)
                 st.session_state["prefill_pick"] = {
                     "sport": c["sport"],
                     "event_id": c["event_id"],
+                    "away_team": gm_obj["away"] if gm_obj else "",
+                    "home_team": gm_obj["home"] if gm_obj else "",
                     "player": c["player"],
                     "stat_label": c["stat_label"],
                     "side": c["side"],
@@ -1830,6 +2160,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
                     "sharp_over_odds": int(round(c["sharp_over_odds"])) if c.get("sharp_over_odds") is not None else None,
                     "sharp_under_odds": int(round(c["sharp_under_odds"])) if c.get("sharp_under_odds") is not None else None,
                     "anchor_tier": c["anchor_tier"],
+                    "auto_load_logs": True,
                 }
                 st.session_state["active_tab"] = "Slip"
                 st.rerun()
@@ -2148,29 +2479,80 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     # STEP 2 — ROLE & OPPORTUNITY FLOOR + CIRCLES OFF HELPER
     # -------------------------------------------------------------------------
     role_adj = 0.0
-    l10_info = None
+    player_stat_key = f"{active_key}_{normalize_name(player_name)}_{stat_label}"
+    loaded_logs_key = f"nba_logs_{player_stat_key}"
+
+    # Auto-load player game logs when arriving from Board '+' (cached & guarded once per player+stat)
+    if prefill and prefill.get("auto_load_logs") and player_name:
+        aw_tm = prefill.get("away_team") or (sel_game["away"] if sel_game else "")
+        hm_tm = prefill.get("home_team") or (sel_game["home"] if sel_game else "")
+        with st.spinner(f"Loading recent logs for {player_name}..."):
+            _auto_load_player_logs_into_state(
+                sport=sport,
+                active_key=active_key,
+                player_name=player_name,
+                stat_label=stat_label,
+                prop_line=prop_line,
+                away_team=aw_tm,
+                home_team=hm_tm,
+                force=False,
+            )
+
+    loaded_logs = st.session_state.get(loaded_logs_key)
+    loaded_msg = st.session_state.get(f"nba_logs_msg_{player_stat_key}", "")
+
     with st.expander("Step 2 · Role, Opportunity & Circles Off Projection (25% weight)", expanded=False):
         if sport == "NBA":
             st.caption("Floor check: ≥24 MPG. Excludes injury-shortened exits (<8 min). Avoid relying on Last 5 alone or extreme raw hit rates (18/20 ≈ 86% next game, 20/20 ≈ 92%).")
-            if player_name and HAS_NBA_API and st.button("Pull free NBA last-10 & season logs", key=f"pull_nba_{active_key}"):
-                l10_info = fetch_nba_last10_avg(player_name, stat_label)
-                if l10_info:
-                    st.success(
-                        f"Loaded {int(l10_info['games_l10'])} games — L10 avg: **{l10_info['l10_mean']:.1f}** · "
-                        f"Season avg: **{l10_info['szn_mean']:.1f}** · L10 min: **{l10_info['l10_min']:.1f}**"
-                    )
+            if player_name and st.button("Pull free NBA last-10 & season logs", key=f"pull_nba_{player_stat_key}"):
+                aw_tm = sel_game["away"] if sel_game else ""
+                hm_tm = sel_game["home"] if sel_game else ""
+                info, msg = fetch_nba_last10_avg(player_name, stat_label, aw_tm, hm_tm)
+                st.session_state[f"nba_logs_msg_{player_stat_key}"] = msg
+                loaded_msg = msg
+                if info:
+                    st.session_state[loaded_logs_key] = info
+                    loaded_logs = info
+                    # Pre-fill Step 2 Circles Off inputs with real player logs
+                    st.session_state[f"co_m10_{player_stat_key}"] = round(float(info["l10_min"]), 1)
+                    st.session_state[f"co_mszn_{player_stat_key}"] = round(float(info["szn_min"]), 1)
+                    st.session_state[f"co_v10_{player_stat_key}"] = round(float(info.get("vol_l10", 0.0)), 2)
+                    st.session_state[f"co_vszn_{player_stat_key}"] = round(float(info.get("vol_szn", 0.0)), 2)
+                    # Pre-fill Step 4 projection with blended mean & real SD
+                    blended_mean = round(0.5 * float(info["l10_mean"]) + 0.5 * float(info["szn_mean"]), 2)
+                    st.session_state[f"s4_mean_{player_stat_key}_{prop_line}"] = blended_mean
+                    if float(info.get("l10_sd", 0.0)) > 0:
+                        st.session_state[f"s4_sd_{player_stat_key}"] = round(max(0.5, float(info["l10_sd"])), 1)
                 else:
-                    st.warning("Could not load free NBA logs right now — enter numbers manually below.")
+                    st.session_state.pop(loaded_logs_key, None)
+                    loaded_logs = None
+
+            if loaded_logs:
+                st.success(
+                    f"{loaded_msg} — L10 avg: **{loaded_logs['l10_mean']:.1f}** · "
+                    f"Season avg: **{loaded_logs['szn_mean']:.1f}** · "
+                    f"L10 min: **{loaded_logs['l10_min']:.1f}** · "
+                    f"Season min: **{loaded_logs['szn_min']:.1f}**"
+                )
+            elif loaded_msg:
+                st.warning(f"{loaded_msg} — enter numbers manually below.")
+            else:
+                st.caption("Default placeholder — pull logs or enter manually.")
+
+            def_m10 = round(float(loaded_logs["l10_min"]), 1) if loaded_logs else 30.0
+            def_mszn = round(float(loaded_logs["szn_min"]), 1) if loaded_logs else 29.0
+            def_v10 = round(float(loaded_logs.get("vol_l10", 0.50)), 2) if loaded_logs else 0.50
+            def_vszn = round(float(loaded_logs.get("vol_szn", 0.48)), 2) if loaded_logs else 0.48
 
             co1, co2 = st.columns(2)
             with co1:
-                min_l10 = st.number_input("Minutes (Last 10 avg)", 0.0, 48.0, 30.0, 0.5, key=f"co_m10_{active_key}")
-                min_szn = st.number_input("Minutes (Season avg)", 0.0, 48.0, 29.0, 0.5, key=f"co_mszn_{active_key}")
+                min_l10 = st.number_input("Minutes (Last 10 avg)", 0.0, 48.0, def_m10, 0.5, key=f"co_m10_{player_stat_key}")
+                min_szn = st.number_input("Minutes (Season avg)", 0.0, 48.0, def_mszn, 0.5, key=f"co_mszn_{player_stat_key}")
                 min_ctx = st.selectbox("Game minute adjustment", ["Normal (0 min)", "Tight game (+2 min)", "20+ pt blowout risk (−3 min)"], key=f"co_ctx_{active_key}")
             with co2:
                 scorer_out = st.checkbox("Leading scorer out 5+ games (+1.7 min / +11% shots/min / +2.3 pts hint)", key=f"co_out_{active_key}")
-                vol_l10 = st.number_input("2PA+3PA per min (L10)", 0.0, 2.0, 0.50, 0.02, key=f"co_v10_{active_key}")
-                vol_szn = st.number_input("2PA+3PA per min (Season)", 0.0, 2.0, 0.48, 0.02, key=f"co_vszn_{active_key}")
+                vol_l10 = st.number_input("2PA+3PA per min (L10)", 0.0, 2.0, def_v10, 0.02, key=f"co_v10_{player_stat_key}")
+                vol_szn = st.number_input("2PA+3PA per min (Season)", 0.0, 2.0, def_vszn, 0.02, key=f"co_vszn_{player_stat_key}")
 
             adj_min = 0.75 * min_l10 + 0.25 * min_szn
             if "Tight" in min_ctx:
@@ -2189,6 +2571,22 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             role_adj = st.slider("Role / Opportunity adjustment (%)", -5.0, 5.0, 0.0, 0.5, key=f"s2_adj_{active_key}")
         else:
             st.caption("NFL floors: QB ≥25 attempts · RB ≥10 carries · WR/TE ≥4 targets. Track snap share, routes, target share, TPRR, and red-zone looks.")
+            if player_name and st.button("Pull free NFL last-10 & season logs", key=f"pull_nfl_{player_stat_key}"):
+                loaded_logs, loaded_msg = _auto_load_player_logs_into_state(
+                    sport="NFL",
+                    active_key=active_key,
+                    player_name=player_name,
+                    stat_label=stat_label,
+                    prop_line=prop_line,
+                    force=True,
+                )
+            if loaded_logs:
+                st.success(
+                    f"{loaded_msg} — L10 avg: **{loaded_logs['l10_mean']:.1f}** · "
+                    f"Season avg: **{loaded_logs['szn_mean']:.1f}**"
+                )
+            elif loaded_msg:
+                st.info(f"{loaded_msg} — you can still enter numbers manually in Step 4.")
             st.text_input("Role notes (snaps / routes / targets / red zone)", key=f"s2_nfl_notes_{active_key}")
             role_adj = st.slider("Role / Opportunity adjustment (%)", -5.0, 5.0, 0.0, 0.5, key=f"s2_adj_nfl_{active_key}")
 
@@ -2228,22 +2626,45 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     # STEP 4 — DISTRIBUTION, MEAN VS MEDIAN & ALTERNATE-LINE LADDER
     # -------------------------------------------------------------------------
     proj_over_prob: Optional[float] = None
+    proj_is_real = False
     uncertainty_driver = "Volume-driven"
     with st.expander("Step 4 · Distribution Sanity Check & Alternate-Line Ladder", expanded=False):
+        default_mean = (
+            round(0.5 * float(loaded_logs["l10_mean"]) + 0.5 * float(loaded_logs["szn_mean"]), 2)
+            if loaded_logs
+            else 0.0
+        )
+        if not loaded_logs:
+            st.caption("Leave Mean at **0.00** (or pull player logs in Step 2) to skip Market Sanity Check, or enter your own projection below.")
+        else:
+            st.caption(f"Mean pre-filled from {loaded_logs.get('source', 'logs')} (50/50 L10 + Season blend).")
+
         d1, d2 = st.columns(2)
         with d1:
-            proj_mean = st.number_input("Your projected average (Mean)", 0.0, 450.0, value=float(prop_line), step=0.5, key=f"s4_mean_{active_key}_{prop_line}")
+            proj_mean = st.number_input(
+                "Your projected average (Mean)",
+                0.0,
+                450.0,
+                value=float(default_mean),
+                step=0.25,
+                key=f"s4_mean_{player_stat_key}_{prop_line}",
+            )
         with d2:
             if sport == "NFL":
                 vol_preset = st.selectbox("NFL stat spread shape", list(NFL_VOLATILITY.keys()), key=f"s4_vol_{active_key}")
                 mult = NFL_VOLATILITY[vol_preset]["mult"]
                 is_skewed = NFL_VOLATILITY[vol_preset]["skewed"]
-                proj_sd = max(0.5, proj_mean * mult)
+                proj_sd = max(0.5, proj_mean * mult) if proj_mean > 0 else 1.0
                 st.caption(f"Auto spread: **±{proj_sd:.1f}** ({NFL_VOLATILITY[vol_preset]['note']})")
             else:
                 is_skewed = False
-                default_sd = max(1.0, proj_mean * 0.35) if proj_mean > 0 else 5.0
-                proj_sd = st.number_input("Typical swing (SD)", 0.5, 50.0, value=float(round(default_sd, 1)), step=0.5, key=f"s4_sd_{active_key}")
+                if loaded_logs and float(loaded_logs.get("l10_sd", 0.0)) > 0:
+                    default_sd = max(0.5, float(loaded_logs["l10_sd"]))
+                elif proj_mean > 0:
+                    default_sd = max(1.0, proj_mean * 0.35)
+                else:
+                    default_sd = max(1.0, prop_line * 0.45) if prop_line > 0 else 5.0
+                proj_sd = st.number_input("Typical swing (SD)", 0.5, 50.0, value=float(round(default_sd, 1)), step=0.5, key=f"s4_sd_{player_stat_key}")
                 st.caption("Reminder: around 20 pts, only ~half land within ±5 pts and ~1 in 6 miss by 10+.")
 
         if is_skewed and proj_mean > 0:
@@ -2252,19 +2673,35 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
 
         uncertainty_driver = st.selectbox("Uncertainty driver", ["Volume-driven", "Efficiency-driven (size down)"], key=f"s4_unc_{active_key}")
 
-        if proj_mean > 0 and prop_line > 0:
+        # Mark projection as real ONLY when logs loaded OR user typed a non-zero Mean
+        proj_is_real = proj_mean > 0.0
+        if proj_is_real and prop_line > 0:
             proj_over_prob = prob_over_line(proj_mean, proj_sd, prop_line, is_skewed)
             st.write(f"Curve probability at {prop_line:g}: **Over {proj_over_prob*100:.1f}%** · **Under {(1-proj_over_prob)*100:.1f}%**")
 
-            # Alternate-Line Ladder Pricer
+            # Deduplicated Alternate-Line Ladder Pricer (5 distinct ascending lines!)
             step = 1.0 if (sport == "NBA" and prop_line < 12) else (2.0 if sport == "NBA" else (5.0 if prop_line >= 30 else 1.0))
+            raw_candidates: List[float] = []
+            seen_lines = set()
+            for k in (-2, -1, 0, 1, 2, 3, 4):
+                alt_l = round(prop_line + k * step, 1)
+                if alt_l < 0.5:
+                    continue
+                if alt_l in seen_lines:
+                    continue
+                seen_lines.add(alt_l)
+                raw_candidates.append(alt_l)
+                if len(raw_candidates) >= 5:
+                    break
+            raw_candidates.sort()
+
             ladder_rows = []
-            for k in (-2, -1, 0, 1, 2):
-                alt_l = max(0.5, prop_line + k * step)
+            for alt_l in raw_candidates:
                 po = prob_over_line(proj_mean, proj_sd, alt_l, is_skewed)
+                is_main = abs(alt_l - prop_line) < 1e-6
                 ladder_rows.append(
                     {
-                        "Line": f"{alt_l:.1f}" + (" ★" if k == 0 else ""),
+                        "Line": f"{alt_l:.1f}" + (" ★" if is_main else ""),
                         "True Over %": f"{po*100:.1f}%",
                         "Fair Over Odds": prob_to_american(po),
                         "Fair Under Odds": prob_to_american(1.0 - po),
@@ -2300,11 +2737,14 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     if uncertainty_driver.startswith("Efficiency") and confidence == "High":
         confidence = "Medium"
 
-    # Market Sanity Check (>8% gap warning)
-    if sharp_prob_over is not None and proj_over_prob is not None:
-        gap = abs(proj_over_prob - sharp_prob_over) * 100.0
-        if gap > 8.0:
-            st.warning(f"Market Sanity Check ({gap:.1f}% gap between your projection and sharp odds): Ask yourself — what does the market know that I don't?")
+    # Market Sanity Check (>8% gap warning) — ONLY when a real/loaded/user-entered projection exists
+    if sharp_prob_over is not None:
+        if proj_is_real and proj_over_prob is not None:
+            gap = abs(proj_over_prob - sharp_prob_over) * 100.0
+            if gap > 8.0:
+                st.warning(f"Market Sanity Check ({gap:.1f}% gap between your projection and sharp odds): Ask yourself — what does the market know that I don't?")
+        else:
+            st.info("Pull player logs in Step 2 or enter your own average in Step 4 to compare against sharp odds.")
 
     true_low: Optional[float] = None
     true_high: Optional[float] = None
