@@ -1,4 +1,3 @@
-
 """
 NFL & NBA Player Prop Analyst — Version 2.4
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
@@ -51,15 +50,15 @@ st.set_page_config(
 APP_VERSION = "2.4"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
-BG_MAIN = "#0a0d10"
-BG_CARD = "#13171d"
-BG_ELEVATED = "#1a2029"
-BORDER_COLOR = "#252c36"
-ACCENT_LIME = "#a3e635"
+BG_MAIN = "#0b0f14"
+BG_CARD = "#131922"
+BG_ELEVATED = "#1a222d"
+BORDER_COLOR = "#242f3d"
+ACCENT_LIME = "#10b981"
 ACCENT_AMBER = "#f59e0b"
 ACCENT_SLATE = "#64748b"
 ACCENT_RED = "#f87171"
-TEXT_PRIMARY = "#f8fafc"
+TEXT_PRIMARY = "#f1f5f9"
 TEXT_MUTED = "#94a3b8"
 
 # PropHQ-style sport stat chips -> The Odds API market keys
@@ -296,14 +295,14 @@ def inject_css() -> None:
         }}
         .stButton > button[kind="primary"] {{
             background-color: {ACCENT_LIME} !important;
-            color: #0a0d10 !important;
+            color: #052e22 !important;
             border-color: {ACCENT_LIME} !important;
             font-weight: 800 !important;
         }}
         .stButton > button[kind="primary"]:hover {{
-            background-color: #bef264 !important;
-            color: #0a0d10 !important;
-            border-color: #bef264 !important;
+            background-color: #34d399 !important;
+            color: #052e22 !important;
+            border-color: #34d399 !important;
         }}
 
         /* Freshness banner */
@@ -319,14 +318,14 @@ def inject_css() -> None:
             font-weight: 600;
         }}
         .fresh-banner-ok {{
-            background: rgba(163, 230, 53, 0.08);
-            border: 1px solid rgba(163, 230, 53, 0.3);
+            background: rgba(16, 185, 129, 0.10);
+            border: 1px solid rgba(16, 185, 129, 0.35);
             border-left: 3px solid {ACCENT_LIME};
             border-radius: 10px;
             padding: 0.55rem 0.8rem;
             font-size: 0.8rem;
             line-height: 1.3;
-            color: #d9f99d;
+            color: #6ee7b7;
             font-weight: 600;
         }}
 
@@ -347,7 +346,7 @@ def inject_css() -> None:
             flex: 0 0 auto !important;
             white-space: nowrap !important;
             border-radius: 999px !important;
-            background-color: #15191f !important;
+            background-color: #131922 !important;
             border: 1px solid {BORDER_COLOR} !important;
             color: #cbd5e1 !important;
             font-size: 0.8rem !important;
@@ -357,7 +356,7 @@ def inject_css() -> None:
         }}
         div[data-testid="stPills"] button[aria-pressed="true"],
         div[data-testid="stPills"] button[kind="pillsActive"] {{
-            background-color: rgba(163, 230, 53, 0.12) !important;
+            background-color: rgba(16, 185, 129, 0.14) !important;
             border: 1.5px solid {ACCENT_LIME} !important;
             color: #f8fafc !important;
             font-weight: 700 !important;
@@ -443,7 +442,7 @@ def inject_css() -> None:
         .prop-ev-neg {{
             font-size: 0.74rem;
             font-weight: 600;
-            color: {TEXT_MUTED};
+            color: {ACCENT_RED};
             font-variant-numeric: tabular-nums;
         }}
 
@@ -498,7 +497,7 @@ def inject_css() -> None:
         }}
         table.prophq-tbl td {{
             padding: 0.35rem 0.35rem;
-            border-bottom: 1px solid rgba(37, 44, 54, 0.55);
+            border-bottom: 1px solid rgba(36, 47, 61, 0.65);
             color: #e2e8f0;
         }}
         table.prophq-tbl td.ev-pos {{
@@ -507,7 +506,7 @@ def inject_css() -> None:
             text-align: right;
         }}
         table.prophq-tbl td.ev-neg {{
-            color: #cbd5e1;
+            color: {ACCENT_RED};
             text-align: right;
         }}
 
@@ -535,7 +534,7 @@ def inject_css() -> None:
             text-transform: uppercase;
         }}
         .badge-play {{
-            background: rgba(163, 230, 53, 0.16);
+            background: rgba(16, 185, 129, 0.16);
             color: {ACCENT_LIME};
             border: 1px solid {ACCENT_LIME};
         }}
@@ -587,8 +586,8 @@ def inject_css() -> None:
             font-weight: 700;
             padding: 0.2rem 0.55rem;
             border-radius: 999px;
-            background: rgba(163, 230, 53, 0.12);
-            border: 1px solid rgba(163, 230, 53, 0.4);
+            background: rgba(16, 185, 129, 0.14);
+            border: 1px solid rgba(16, 185, 129, 0.42);
             color: {ACCENT_LIME};
         }}
         .feed-pill-warn {{
