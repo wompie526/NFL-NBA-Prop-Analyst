@@ -1,4 +1,3 @@
-```python
 """
 NFL & NBA Player Prop Analyst (Version 1.0)
 Plain-English Streamlit web app for single-leg player prop evaluation,
@@ -1786,4 +1785,3 @@ with tab_log:
                 }
             )
         st.dataframe(pd.DataFrame(cal_rows), use_container_width=True, hide_index=True)
-```
