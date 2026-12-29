@@ -13,6 +13,10 @@ import json
 import math
 import re
 from typing import Any, Dict, List, Optional, Tuple
+try:
+    from zoneinfo import ZoneInfo
+except Exception:
+    ZoneInfo = None  # type: ignore
 
 import pandas as pd
 import requests
@@ -355,11 +359,34 @@ def inject_css() -> None:
             min-height: 32px !important;
         }}
         div[data-testid="stPills"] button[aria-pressed="true"],
-        div[data-testid="stPills"] button[kind="pillsActive"] {{
+        div[data-testid="stPills"] button[kind="pillsActive"],
+        div[data-testid="stButtonGroup"] button[aria-pressed="true"],
+        div[data-testid="stButtonGroup"] button[kind="pillsActive"],
+        div[data-testid="stButtonGroup"] button[kind="segmented_controlActive"],
+        div[data-testid="stSegmentedControl"] button[aria-pressed="true"],
+        div[data-testid="stSegmentedControl"] button[kind="segmented_controlActive"],
+        button[data-baseweb="tag"][aria-checked="true"] {{
             background-color: rgba(16, 185, 129, 0.14) !important;
-            border: 1.5px solid {ACCENT_LIME} !important;
-            color: #f8fafc !important;
+            border: 1.5px solid #10b981 !important;
+            border-color: #10b981 !important;
+            color: #34d399 !important;
+            box-shadow: none !important;
+            outline: none !important;
             font-weight: 700 !important;
+        }}
+        div[data-testid="stPills"] button[aria-pressed="true"] *,
+        div[data-testid="stPills"] button[kind="pillsActive"] *,
+        div[data-testid="stButtonGroup"] button[aria-pressed="true"] *,
+        div[data-testid="stButtonGroup"] button[kind="pillsActive"] *,
+        div[data-testid="stButtonGroup"] button[kind="segmented_controlActive"] *,
+        div[data-testid="stSegmentedControl"] button[aria-pressed="true"] * {{
+            color: #34d399 !important;
+        }}
+        div[data-testid="stPills"] button:hover,
+        div[data-testid="stButtonGroup"] button:hover,
+        div[data-testid="stSegmentedControl"] button:hover {{
+            border-color: #10b981 !important;
+            color: #f1f5f9 !important;
         }}
 
         /* Top nav tab strip */
@@ -808,6 +835,20 @@ def short_team(team_name: str) -> str:
     return parts[-1][:3].upper() if parts else team_name[:3].upper()
 
 
+def now_pacific_str() -> str:
+    """Return current local Pacific time formatted like 'Dec 29, 3:46 PM PT'."""
+    utc_now = dt.datetime.now(dt.timezone.utc)
+    if ZoneInfo is not None:
+        try:
+            pt = utc_now.astimezone(ZoneInfo("America/Los_Angeles"))
+            return pt.strftime("%b %d, %I:%M %p").replace(" 0", " ") + " PT"
+        except Exception:
+            pass
+    # Fallback fixed UTC-8 (PST)
+    pt = utc_now - dt.timedelta(hours=8)
+    return pt.strftime("%b %d, %I:%M %p").replace(" 0", " ") + " PT"
+
+
 def format_matchup_pill(away: str, home: str, commence_iso: str) -> str:
     aw = short_team(away)
     hm = short_team(home)
@@ -1046,52 +1087,97 @@ def fetch_sgo_dfs_lines(sport: str) -> Tuple[List[Dict[str, Any]], str]:
     return rows, status
 
 
+def _kalshi_ask_to_cents(raw_cents: Any, raw_dollars: Any) -> Optional[float]:
+    """Parse Kalshi ask price cleanly into cents (supports int cents or dollar strings)."""
+    if raw_cents is not None:
+        try:
+            v = float(raw_cents)
+            if 0 < v < 100:
+                return v
+        except Exception:
+            pass
+    if raw_dollars is not None:
+        try:
+            v = float(raw_dollars)
+            if 0 < v < 1:
+                return round(v * 100.0, 2)
+        except Exception:
+            pass
+    return None
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_kalshi_markets(sport: str) -> Tuple[List[Dict[str, Any]], str]:
-    """Fetch Kalshi public markets, strictly dropping KXMVE combos, empty asks, and zero-volume rows."""
-    prefix = "KXNBA" if sport == "NBA" else "KXNFL"
+    """Fetch single-leg Kalshi player prop markets, dropping KXMVE combos, empty asks, and zero-volume rows."""
+    series_list = (
+        ["KXNBAPTS", "KXNBAREB", "KXNBAAST", "KXNBA3PT", "KXNBABLK", "KXNBASTL", "KXNBAPRA"]
+        if sport == "NBA"
+        else ["KXNFLPASSYDS", "KXNFLRUSHYDS", "KXNFLRECYDS", "KXNFLREC", "KXNFLPASSATT", "KXNFLTD"]
+    )
     url = "https://api.elections.kalshi.com/trade-api/v2/markets"
-    try:
-        r = requests.get(url, params={"status": "open", "limit": 200}, timeout=10)
-        if r.status_code != 200:
-            return [], f"Error {r.status_code}"
-        raw = r.json().get("markets", []) or []
-    except Exception:
-        return [], "Missing"
+    raw_all: List[Dict[str, Any]] = []
+    any_ok = False
 
+    # Query player-prop series directly first so open politics/combo rows don't crowd out the 200-row limit
+    for stkr in series_list:
+        try:
+            r = requests.get(
+                url,
+                params={"status": "open", "series_ticker": stkr, "limit": 200},
+                timeout=8,
+            )
+            if r.status_code == 200:
+                any_ok = True
+                raw_all.extend(r.json().get("markets", []) or [])
+        except Exception:
+            continue
+
+    # Fallback general query only if series queries returned nothing
+    if not raw_all:
+        try:
+            r = requests.get(url, params={"status": "open", "limit": 200}, timeout=8)
+            if r.status_code == 200:
+                any_ok = True
+                raw_all.extend(r.json().get("markets", []) or [])
+        except Exception:
+            if not any_ok:
+                return [], "Missing"
+
+    prefix = "KXNBA" if sport == "NBA" else "KXNFL"
     cleaned: List[Dict[str, Any]] = []
-    for m in raw:
+    seen_tickers = set()
+    for m in raw_all:
         ticker = str(m.get("ticker", "") or "").upper()
-        if not ticker or "KXMVE" in ticker:
+        if not ticker or ticker in seen_tickers or "KXMVE" in ticker:
             continue
         title = str(m.get("title", "") or "")
-        # Filter to relevant sport ticker or keywords
-        if prefix not in ticker and sport not in ticker and sport.lower() not in title.lower():
+        subtitle = str(m.get("subtitle", "") or m.get("yes_sub_title", "") or "")
+        combined = f"{title} {subtitle}".strip()
+        if prefix not in ticker and sport not in ticker and sport.lower() not in combined.lower():
             continue
-        yes_ask = m.get("yes_ask")
-        no_ask = m.get("no_ask")
-        volume = m.get("volume")
+        yes_ask = _kalshi_ask_to_cents(m.get("yes_ask"), m.get("yes_ask_dollars"))
+        no_ask = _kalshi_ask_to_cents(m.get("no_ask"), m.get("no_ask_dollars"))
         if yes_ask is None and no_ask is None:
             continue
-        if (yes_ask is not None and yes_ask <= 0) and (no_ask is not None and no_ask <= 0):
-            continue
+        volume = m.get("volume")
         if volume is not None:
             try:
                 if float(volume) <= 0:
                     continue
             except Exception:
                 continue
+        seen_tickers.add(ticker)
         cleaned.append(
             {
                 "ticker": ticker,
-                "title": title,
-                "title_norm": normalize_name(title),
-                "yes_ask": float(yes_ask) if yes_ask is not None else None,
-                "no_ask": float(no_ask) if no_ask is not None else None,
+                "title": combined,
+                "title_norm": normalize_name(combined),
+                "yes_ask": yes_ask,
+                "no_ask": no_ask,
                 "volume": volume,
             }
         )
-    return cleaned, "Ready" if len(raw) >= 0 else "Missing"
+    return cleaned, "Ready" if any_ok else "Missing"
 
 
 def match_kalshi_price(
@@ -1099,21 +1185,42 @@ def match_kalshi_price(
     player: str,
     line: float,
     side: str,
+    stat_label: str = "",
 ) -> Optional[float]:
-    """Best-effort strict match for a player's Kalshi contract ask in cents."""
+    """Strict match for a single-leg player prop ask in cents on Kalshi."""
     pnorm = normalize_name(player)
     if not pnorm or not kalshi_markets:
         return None
     parts = pnorm.split()
     last = parts[-1] if parts else pnorm
     line_str = f"{line:.1f}".rstrip("0").rstrip(".")
+    stat_kw_map = {
+        "Points": ("point", "pts"),
+        "Rebounds": ("rebound", "reb"),
+        "Assists": ("assist", "ast"),
+        "Threes": ("three", "3pt", "3-point", "3 point"),
+        "Blocks": ("block", "blk"),
+        "Steals": ("steal", "stl"),
+        "PRA": ("pra", "points, rebounds", "points + rebounds"),
+        "Pass Yds": ("pass", "passing"),
+        "Rush Yds": ("rush", "rushing"),
+        "Rec Yds": ("receiving", "rec"),
+        "Receptions": ("reception", "catch"),
+    }
+    kws = stat_kw_map.get(stat_label, ())
     for m in kalshi_markets:
         tnorm = m.get("title_norm", "")
-        if last in tnorm and (line_str in m.get("title", "") or str(line) in m.get("title", "")):
-            if side.lower() == "over" and m.get("yes_ask") and m["yes_ask"] > 0:
-                return float(m["yes_ask"])
-            if side.lower() == "under" and m.get("no_ask") and m["no_ask"] > 0:
-                return float(m["no_ask"])
+        tkr = m.get("ticker", "").lower()
+        if last not in tnorm:
+            continue
+        if kws and not any(k in tnorm or k in tkr for k in kws):
+            continue
+        if line_str not in m.get("title", "") and str(line) not in m.get("title", ""):
+            continue
+        if side.lower() == "over" and m.get("yes_ask") and m["yes_ask"] > 0:
+            return float(m["yes_ask"])
+        if side.lower() == "under" and m.get("no_ask") and m["no_ask"] > 0:
+            return float(m["no_ask"])
     return None
 
 
@@ -1771,8 +1878,8 @@ def build_board_props(
 
         # Platform prices & EV comparisons (Kalshi, Underdog, PrizePicks)
         stat_label = MARKET_TO_LABEL.get(mkey, mkey.replace("player_", "").replace("_", " ").title())
-        k_under_c = match_kalshi_price(kalshi_markets, player, line_f, "Under")
-        k_over_c = match_kalshi_price(kalshi_markets, player, line_f, "Over")
+        k_under_c = match_kalshi_price(kalshi_markets, player, line_f, "Under", stat_label)
+        k_over_c = match_kalshi_price(kalshi_markets, player, line_f, "Over", stat_label)
 
         # Fallback estimate for display comparison only when Kalshi live match is absent:
         # We clearly mark Kalshi as live vs "No match" — never invent fake Kalshi prices!
@@ -1856,7 +1963,7 @@ def build_board_props(
             }
         )
 
-    pulled_at = dt.datetime.now().strftime("%b %d, %I:%M %p").replace(" 0", " ")
+    pulled_at = now_pacific_str()
     return cards, any_status, pulled_at
 
 
@@ -1977,6 +2084,9 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
     fb_col1, fb_col2 = st.columns([3.2, 1.3], vertical_alignment="center")
     with fb_col1:
         if pulled_str:
+            if not pulled_str.endswith("PT"):
+                pulled_str = now_pacific_str()
+                st.session_state["odds_pulled_at"] = pulled_str
             st.markdown(
                 f'<div class="fresh-banner">Odds pulled {html.escape(pulled_str)} · refresh before betting</div>',
                 unsafe_allow_html=True,
@@ -1993,7 +2103,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
             fetch_kalshi_markets.clear()
             fetch_sgo_dfs_lines.clear()
             build_board_props.clear()
-            st.session_state["odds_pulled_at"] = dt.datetime.now().strftime("%b %d, %I:%M %p").replace(" 0", " ")
+            st.session_state["odds_pulled_at"] = now_pacific_str()
             st.rerun()
 
     # Row 1 — Games pill bar
@@ -2092,14 +2202,26 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
     )
 
     if not filtered:
+        total_other_apps = len(cards)
+        game_short_lbl = sel_game_pill.split(" · ")[0] if sel_game_pill != "All games" else "this slate"
+        if sel_plat != "All apps" and total_other_apps > 0:
+            empty_head = f"0 live {sel_plat} props for {game_short_lbl} right now"
+            empty_sub = f"Switch to All apps to see {total_other_apps} live props."
+        elif games:
+            empty_head = "No live props matched this filter right now"
+            empty_sub = "Tap Refresh odds above, switch to All apps / All stats, or add a prop manually on the Slip tab."
+        else:
+            empty_head = "No live props loaded yet"
+            empty_sub = "Connect your Odds API key in Streamlit Secrets or add a prop manually on the Slip tab."
+
         st.markdown(
             f"""
             <div style="background:{BG_CARD};border:1px dashed {BORDER_COLOR};border-radius:12px;padding:1.25rem;text-align:center;">
               <div style="font-size:0.95rem;font-weight:700;color:{TEXT_PRIMARY};margin-bottom:0.35rem;">
-                No live props matched this filter right now
+                {html.escape(empty_head)}
               </div>
               <div style="font-size:0.82rem;color:{TEXT_MUTED};margin-bottom:0.5rem;">
-                {html.escape("Tap Refresh odds above, switch to All apps / All stats, or add a prop manually on the Slip tab." if games else "Connect your Odds API key in Streamlit Secrets or add a prop manually on the Slip tab.")}
+                {html.escape(empty_sub)}
               </div>
             </div>
             """,
