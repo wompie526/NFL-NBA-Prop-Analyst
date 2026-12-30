@@ -1,4 +1,3 @@
-
 """
 NFL & NBA Player Prop Analyst — Version 2.4
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
@@ -882,7 +881,10 @@ def format_matchup_pill(away: str, home: str, commence_iso: str) -> str:
 def _get_secret(key: str) -> str:
     try:
         val = st.secrets.get(key, "")
-        return str(val).strip() if val else ""
+        if not val:
+            return ""
+        s = str(val).strip().strip('"').strip("'").replace("\n", "").replace("\r", "").strip()
+        return s
     except Exception:
         return ""
 
@@ -920,11 +922,35 @@ def odds_api_get(url: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
                 rem = r.headers.get("x-requests-remaining", "")
                 rem_txt = f" · {rem} left" if rem else ""
                 return r.json(), f"Loaded (Key {idx}{rem_txt})"
+            err_detail = ""
+            try:
+                body = r.json() if r.headers.get("content-type", "").lower().startswith("application/json") else {}
+                ecode = str(body.get("error_code", "") or "").strip()
+                msg = str(body.get("message", "") or "").strip()
+                if msg and api_key:
+                    msg = msg.replace(api_key, "[redacted]")
+                if ecode == "OUT_OF_USAGE_CREDITS":
+                    err_detail = "monthly quota reached (OUT_OF_USAGE_CREDITS)"
+                elif ecode == "INVALID_KEY":
+                    err_detail = "invalid key (INVALID_KEY)"
+                elif ecode or msg:
+                    short_msg = (msg[:80] + "...") if len(msg) > 80 else msg
+                    err_detail = f"{ecode}: {short_msg}".strip(": ")
+            except Exception:
+                err_detail = ""
+
+            if not err_detail:
+                if r.status_code == 429:
+                    err_detail = "rate/quota limit"
+                elif r.status_code == 401:
+                    err_detail = "unauthorized / quota reached"
+                else:
+                    err_detail = f"HTTP {r.status_code}"
+
             if r.status_code in (401, 429):
-                label = "quota limit" if r.status_code == 429 else "invalid key"
-                errors.append(f"Key {idx}: HTTP {r.status_code} ({label})")
+                errors.append(f"Key {idx}: HTTP {r.status_code} — {err_detail}")
                 continue
-            errors.append(f"Key {idx}: HTTP {r.status_code}")
+            errors.append(f"Key {idx}: HTTP {r.status_code} — {err_detail}")
         except requests.Timeout:
             errors.append(f"Key {idx}: timeout")
         except Exception as exc:
@@ -933,25 +959,37 @@ def odds_api_get(url: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
 
 
 def sgo_api_get(url: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
-    """Call SportsGameOdds rotating through SPORTSGAMEODDS_KEY_1..2 on 401/429."""
+    """Call SportsGameOdds v2 rotating through SPORTSGAMEODDS_KEY_1..2 with sanitized errors."""
     keys = get_sgo_keys()
     if not keys:
-        return None, "Missing"
-    last_status = "Missing"
+        return None, "No key configured"
+    errors: List[str] = []
     for idx, api_key in enumerate(keys, start=1):
         p = dict(params)
-        headers = {"X-Api-Key": api_key}
+        headers = {"x-api-key": api_key}
         try:
-            r = requests.get(url, params=p, headers=headers, timeout=12)
+            r = requests.get(url, params=p, headers=headers, timeout=15)
             if r.status_code == 200:
                 return r.json(), f"Loaded (Key {idx})"
+            err_msg = ""
+            try:
+                body = r.json() if r.headers.get("content-type", "").lower().startswith("application/json") else {}
+                raw_err = str(body.get("error") or body.get("message") or "").strip()
+                if raw_err and api_key:
+                    raw_err = raw_err.replace(api_key, "[redacted]")
+                err_msg = (raw_err[:80] + "...") if len(raw_err) > 80 else raw_err
+            except Exception:
+                err_msg = ""
             if r.status_code in (401, 429):
-                last_status = "Key Limit Reached"
+                lbl = err_msg or ("quota limit" if r.status_code == 429 else "unauthorized")
+                errors.append(f"Key {idx}: HTTP {r.status_code} — {lbl}")
                 continue
-            last_status = f"Error {r.status_code}"
-        except Exception:
-            last_status = "Missing"
-    return None, last_status
+            errors.append(f"Key {idx}: HTTP {r.status_code}" + (f" — {err_msg}" if err_msg else ""))
+        except requests.Timeout:
+            errors.append(f"Key {idx}: timeout")
+        except Exception as exc:
+            errors.append(f"Key {idx}: {type(exc).__name__}")
+    return None, "Error — " + " · ".join(errors)
 
 
 # =============================================================================
@@ -1098,9 +1136,69 @@ def fetch_event_props(sport: str, event_id: str, markets: Tuple[str, ...]) -> Tu
     return bookmakers, status
 
 
+def _parse_sgo_odds_str(val: Any) -> Optional[float]:
+    """Parse SportsGameOdds string/numeric American odds (e.g. '-145', '+115') to float."""
+    if val is None:
+        return None
+    s = str(val).strip().replace("+", "")
+    if not s:
+        return None
+    try:
+        num = float(s)
+        return num if num != 0 else None
+    except Exception:
+        return None
+
+
+def _sgo_stat_to_market(stat_id: str, sport: str) -> Optional[Tuple[str, str]]:
+    """Map SportsGameOdds statID -> (odds_api_market_key, display_label)."""
+    sid = (stat_id or "").strip().lower()
+    if sport == "NBA":
+        mapping = {
+            "points": ("player_points", "Points"),
+            "rebounds": ("player_rebounds", "Rebounds"),
+            "assists": ("player_assists", "Assists"),
+            "threepointersmade": ("player_threes", "Threes"),
+            "three_pointers_made": ("player_threes", "Threes"),
+            "3pm": ("player_threes", "Threes"),
+            "blocks": ("player_blocks", "Blocks"),
+            "steals": ("player_steals", "Steals"),
+            "points+rebounds+assists": ("player_points_rebounds_assists", "PRA"),
+            "pts+reb+ast": ("player_points_rebounds_assists", "PRA"),
+        }
+    else:
+        mapping = {
+            "passing_yards": ("player_pass_yds", "Pass Yds"),
+            "passingyards": ("player_pass_yds", "Pass Yds"),
+            "rushing_yards": ("player_rush_yds", "Rush Yds"),
+            "rushingyards": ("player_rush_yds", "Rush Yds"),
+            "receiving_yards": ("player_reception_yds", "Rec Yds"),
+            "receivingyards": ("player_reception_yds", "Rec Yds"),
+            "receptions": ("player_receptions", "Receptions"),
+            "passing_attempts": ("player_pass_attempts", "Pass Att"),
+            "passingattempts": ("player_pass_attempts", "Pass Att"),
+            "rushing_attempts": ("player_rush_attempts", "Carries"),
+            "rushingattempts": ("player_rush_attempts", "Carries"),
+            "touchdowns": ("player_anytime_td", "TDs"),
+        }
+    return mapping.get(sid)
+
+
+def _sgo_player_display(players_map: Dict[str, Any], entity_id: str) -> str:
+    """Resolve readable player name from event.players[entity_id] or clean fallback."""
+    pinfo = players_map.get(entity_id) if isinstance(players_map, dict) else None
+    if isinstance(pinfo, dict):
+        nm = pinfo.get("name") or (f"{pinfo.get('firstName','')} {pinfo.get('lastName','')}".strip())
+        if nm:
+            return str(nm).strip()
+    # Fallback: LEBRON_JAMES_1_NBA -> Lebron James
+    cleaned = re.sub(r"_\d+_[A-Z]+$", "", str(entity_id or ""))
+    return " ".join(w.capitalize() for w in cleaned.split("_") if w)
+
+
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_sgo_dfs_lines(sport: str) -> Tuple[List[Dict[str, Any]], str]:
-    """Fetch PrizePicks & Underdog lines from SportsGameOdds (rotating keys)."""
+    """Fetch upcoming NBA/NFL player prop lines & two-way book odds from SportsGameOdds v2."""
     league = "NBA" if sport == "NBA" else "NFL"
     url = "https://api.sportsgameodds.com/v2/events"
     data, status = sgo_api_get(
@@ -1108,50 +1206,124 @@ def fetch_sgo_dfs_lines(sport: str) -> Tuple[List[Dict[str, Any]], str]:
         {
             "leagueID": league,
             "oddsAvailable": "true",
-            "limit": "15",
+            "includeAltLines": "false",
+            "limit": "10",
         },
     )
     if not isinstance(data, dict):
         return [], status
-    rows: List[Dict[str, Any]] = []
+
     events = data.get("data", []) or []
+    rows: List[Dict[str, Any]] = []
     for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        eid = str(ev.get("eventID", "") or "")
+        teams = ev.get("teams", {}) or {}
+        home_info = teams.get("home", {}) or {}
+        away_info = teams.get("away", {}) or {}
+        home_names = home_info.get("names", {}) or {}
+        away_names = away_info.get("names", {}) or {}
+        home_abbr = str(home_names.get("short") or home_info.get("teamID") or "").upper()
+        away_abbr = str(away_names.get("short") or away_info.get("teamID") or "").upper()
+        game_short = f"{away_abbr} @ {home_abbr}" if (away_abbr and home_abbr) else league
+        players_map = ev.get("players", {}) or {}
         odds_map = ev.get("odds", {}) or {}
+
         for oid, odata in odds_map.items():
+            if not isinstance(odata, dict):
+                continue
+            stat_id = str(odata.get("statID", "") or "")
+            entity_id = str(odata.get("statEntityID", "") or "")
+            period_id = str(odata.get("periodID", "") or "").lower()
+            bet_type = str(odata.get("betTypeID", "") or "").lower()
+            side_id = str(odata.get("sideID", "") or "").lower()
+
+            # Fallback parse from oddID format: {statID}-{entityID}-{periodID}-{betTypeID}-{sideID}
+            if (not stat_id or not entity_id or not side_id) and "-" in str(oid):
+                parts = str(oid).split("-")
+                if len(parts) >= 5:
+                    stat_id = stat_id or parts[0]
+                    entity_id = entity_id or parts[1]
+                    period_id = period_id or parts[2].lower()
+                    bet_type = bet_type or parts[3].lower()
+                    side_id = side_id or parts[4].lower()
+
+            # Strictly keep full-game player Over/Under markets
+            if period_id not in ("game", ""):
+                continue
+            if bet_type not in ("ou", ""):
+                continue
+            if side_id not in ("over", "under"):
+                continue
+            if entity_id.lower() in ("", "all", "home", "away"):
+                continue
+
+            mapped = _sgo_stat_to_market(stat_id, sport)
+            if not mapped:
+                continue
+            mkey, stat_label = mapped
+
+            player_name = _sgo_player_display(players_map, entity_id)
+            if not player_name or len(player_name) < 3:
+                continue
+
             by_book = odata.get("byBookmaker", {}) or {}
             pp = by_book.get("prizepicks")
             ud = by_book.get("underdog")
-            if not (pp or ud):
+            base_line = odata.get("bookOverUnder")
+            base_line_f: Optional[float] = None
+            if base_line is not None:
+                try:
+                    base_line_f = float(base_line)
+                except Exception:
+                    base_line_f = None
+
+            book_odds: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+            for bkey, bval in by_book.items():
+                if not isinstance(bval, dict):
+                    continue
+                if bval.get("available") is False:
+                    continue
+                b_odds = _parse_sgo_odds_str(bval.get("odds"))
+                b_line: Optional[float] = None
+                if bval.get("overUnder") is not None:
+                    try:
+                        b_line = float(bval.get("overUnder"))
+                    except Exception:
+                        b_line = None
+                if b_line is None:
+                    b_line = base_line_f
+                if b_odds is not None and b_line is not None:
+                    book_odds[str(bkey).lower()] = (b_line, b_odds)
+
+            if base_line_f is None and book_odds:
+                base_line_f = next(iter(book_odds.values()))[0]
+            if base_line_f is None:
                 continue
-            stat_id = str(odata.get("statID", ""))
-            player_name = str(odata.get("playerName") or odata.get("marketName") or "")
-            side_id = str(odata.get("sideID", "")).lower()
-            line_val = None
-            if pp and pp.get("overUnder") is not None:
-                try:
-                    line_val = float(pp.get("overUnder"))
-                except Exception:
-                    pass
-            elif ud and ud.get("overUnder") is not None:
-                try:
-                    line_val = float(ud.get("overUnder"))
-                except Exception:
-                    pass
-            if line_val is not None and player_name:
-                rows.append(
-                    {
-                        "player": player_name,
-                        "player_norm": normalize_name(player_name),
-                        "stat": stat_id,
-                        "side": side_id,
-                        "line": line_val,
-                        "has_pp": bool(pp),
-                        "has_ud": bool(ud),
-                        "pp_odds": pp.get("odds") if isinstance(pp, dict) else None,
-                        "ud_odds": ud.get("odds") if isinstance(ud, dict) else None,
-                    }
-                )
-    return rows, status
+
+            rows.append(
+                {
+                    "event_id": eid,
+                    "game_short": game_short,
+                    "home_abbr": home_abbr,
+                    "away_abbr": away_abbr,
+                    "player": player_name,
+                    "player_norm": normalize_name(player_name),
+                    "stat": stat_id,
+                    "market_key": mkey,
+                    "stat_label": stat_label,
+                    "side": side_id,
+                    "line": base_line_f,
+                    "has_pp": bool(pp and pp.get("available", True) is not False),
+                    "has_ud": bool(ud and ud.get("available", True) is not False),
+                    "pp_odds": _parse_sgo_odds_str(pp.get("odds")) if isinstance(pp, dict) else None,
+                    "ud_odds": _parse_sgo_odds_str(ud.get("odds")) if isinstance(ud, dict) else None,
+                    "book_odds": book_odds,
+                }
+            )
+
+    return rows, f"{status} · {len(events)} events, {len(rows)} lines"
 
 
 def _kalshi_ask_to_cents(raw_cents: Any, raw_dollars: Any) -> Optional[float]:
@@ -2030,8 +2202,343 @@ def build_board_props(
             }
         )
 
+    # Backup #1: SportsGameOdds two-way Over/Under book odds (Power Devigged)
+    if not cards and sgo_lines:
+        cards = _build_sgo_backup_cards(
+            sgo_lines=sgo_lines,
+            kalshi_markets=kalshi_markets,
+            sport=sport,
+            target_games=target_games,
+            selected_game_id=selected_game_id,
+            stat_market_key=stat_market_key,
+        )
+        if cards:
+            any_status = f"SportsGameOdds backup ({len(cards)} props)"
+
+    # Backup #2: Standalone Kalshi single-leg player props labeled Tier 3 (No sharp anchor)
+    if not cards and kalshi_markets:
+        cards = _build_kalshi_standalone_cards(kalshi_markets, sport, target_games, stat_market_key)
+        if cards:
+            any_status = f"Kalshi standalone ({len(cards)} Tier 3 props; Odds API: {any_status})"
+
     pulled_at = now_pacific_str()
     return cards, any_status, pulled_at
+
+
+def _build_sgo_backup_cards(
+    sgo_lines: List[Dict[str, Any]],
+    kalshi_markets: List[Dict[str, Any]],
+    sport: str,
+    target_games: List[Tuple[str, str, str, str, str]],
+    selected_game_id: str,
+    stat_market_key: str,
+) -> List[Dict[str, Any]]:
+    """Build Power-Devigged Board prop cards from SportsGameOdds v2 when The Odds API returns 0 props."""
+    # Optional matchup filter when a specific game pill is selected
+    allowed_pairs = set()
+    for _, g_home, g_away, _, _ in target_games:
+        allowed_pairs.add((short_team(g_away), short_team(g_home)))
+
+    # Group by (game_short, player, market_key, line) -> {book: {"over": odds, "under": odds}}
+    grouped: Dict[Tuple[str, str, str, str, float], Dict[str, Any]] = {}
+    for row in sgo_lines:
+        mkey = row.get("market_key", "")
+        if stat_market_key != "all" and mkey != stat_market_key:
+            continue
+        aw_ab = row.get("away_abbr", "")
+        hm_ab = row.get("home_abbr", "")
+        if selected_game_id != "all" and allowed_pairs and (aw_ab, hm_ab) not in allowed_pairs:
+            # Handle slight abbr variations (e.g., WSH/WAS, NO/NOP, GS/GSW)
+            norm_map = {"WSH": "WAS", "NO": "NOP", "GS": "GSW", "SA": "SAS", "NY": "NYK", "UTAH": "UTA"}
+            aw_n = norm_map.get(aw_ab, aw_ab)
+            hm_n = norm_map.get(hm_ab, hm_ab)
+            if (aw_n, hm_n) not in allowed_pairs:
+                continue
+
+        gshort = row.get("game_short", sport)
+        player = row.get("player", "")
+        stat_label = row.get("stat_label", "")
+        side = row.get("side", "")
+        line_f = float(row.get("line", 0.0))
+        gkey = (gshort, player, mkey, stat_label, line_f)
+        bucket = grouped.setdefault(
+            gkey,
+            {
+                "event_id": row.get("event_id", f"sgo_{normalize_name(player)}"),
+                "books": {},
+                "has_pp": False,
+                "has_ud": False,
+            },
+        )
+        if row.get("has_pp"):
+            bucket["has_pp"] = True
+        if row.get("has_ud"):
+            bucket["has_ud"] = True
+        for bkey, (b_line, b_odds) in (row.get("book_odds") or {}).items():
+            if abs(b_line - line_f) <= 0.05:
+                bucket["books"].setdefault(bkey, {"over": None, "under": None})
+                bucket["books"][bkey][side] = b_odds
+
+    cards: List[Dict[str, Any]] = []
+    for (gshort, player, mkey, stat_label, line_f), info in grouped.items():
+        books_dict = info["books"]
+        source_rows: List[Dict[str, Any]] = []
+        over_probs: List[float] = []
+        pinnacle_over_p: Optional[float] = None
+        sharp_over_odds: Optional[float] = None
+        sharp_under_odds: Optional[float] = None
+
+        sorted_bks = sorted(
+            books_dict.keys(),
+            key=lambda k: SHARP_PRIORITY.index(k) if k in SHARP_PRIORITY else 99,
+        )
+        for bkey in sorted_bks:
+            ov = books_dict[bkey].get("over")
+            un = books_dict[bkey].get("under")
+            if ov is not None and un is not None:
+                p_ov_raw = american_to_implied(ov)
+                p_un_raw = american_to_implied(un)
+                if p_ov_raw and p_un_raw:
+                    f_ov, _ = power_devig(p_ov_raw, p_un_raw)
+                    over_probs.append(f_ov)
+                    if bkey == "pinnacle":
+                        pinnacle_over_p = f_ov
+                        sharp_over_odds, sharp_under_odds = ov, un
+                    elif sharp_over_odds is None:
+                        sharp_over_odds, sharp_under_odds = ov, un
+                    source_rows.append(
+                        {
+                            "source": BOOKMAKER_LABELS.get(bkey, bkey.title()),
+                            "key": bkey,
+                            "over": ov,
+                            "under": un,
+                            "over_chance": f_ov,
+                        }
+                    )
+        if not over_probs:
+            continue
+
+        if pinnacle_over_p is not None:
+            true_over = pinnacle_over_p
+            anchor_tier = "Tier 1 (Pinnacle · SGO)"
+        else:
+            true_over = sum(over_probs) / len(over_probs)
+            anchor_tier = f"Tier 2 ({len(over_probs)} books · SGO)" if len(over_probs) >= 2 else "Tier 2 (1 book · SGO)"
+
+        true_under = 1.0 - true_over
+        spread_pp = (max(over_probs) - min(over_probs)) * 100.0 if len(over_probs) > 1 else 0.0
+        agreement = "High agreement" if spread_pp <= 4.0 else "Split line"
+        best_side = "Under" if true_under >= true_over else "Over"
+        true_prob = true_under if best_side == "Under" else true_over
+        opp_prob = 1.0 - true_prob
+
+        k_under_c = match_kalshi_price(kalshi_markets, player, line_f, "Under", stat_label)
+        k_over_c = match_kalshi_price(kalshi_markets, player, line_f, "Over", stat_label)
+        has_pp = bool(info["has_pp"])
+        has_ud = bool(info["has_ud"])
+
+        app_rows: List[Dict[str, Any]] = []
+
+        def _add_r(app_name: str, side_lbl: str, price_txt: str, needs_p: float, true_p: float, is_live: bool = True) -> None:
+            ev_v = calc_ev_pct(true_p, needs_p)
+            app_rows.append(
+                {
+                    "app": app_name,
+                    "side": side_lbl,
+                    "label": f"{app_name} {side_lbl}",
+                    "price": price_txt,
+                    "needs": needs_p,
+                    "true": true_p,
+                    "ev": ev_v if ev_v is not None else -99.0,
+                    "is_live": is_live,
+                }
+            )
+
+        if k_under_c is not None:
+            _add_r("Kalshi", "Under", f"{int(round(k_under_c))}¢", kalshi_breakeven(k_under_c), true_under, True)
+        _add_r("Underdog", "Under", "Live" if has_ud else "Std (−122 eq)", PLATFORM_HURDLES["Underdog"], true_under, has_ud)
+        _add_r("PrizePicks", "Under", "Live" if has_pp else "5-Flex (−119 eq)", PLATFORM_HURDLES["PrizePicks"], true_under, has_pp)
+        if k_over_c is not None:
+            _add_r("Kalshi", "Over", f"{int(round(k_over_c))}¢", kalshi_breakeven(k_over_c), true_over, True)
+        _add_r("Underdog", "Over", "Live" if has_ud else "Std (−122 eq)", PLATFORM_HURDLES["Underdog"], true_over, has_ud)
+        _add_r("PrizePicks", "Over", "Live" if has_pp else "5-Flex (−119 eq)", PLATFORM_HURDLES["PrizePicks"], true_over, has_pp)
+
+        side_rows = [r for r in app_rows if r["side"] == best_side]
+        best_app_row = max(side_rows, key=lambda r: r["ev"]) if side_rows else None
+        best_ev = best_app_row["ev"] if best_app_row else 0.0
+        best_app_tag = (
+            f"{best_app_row['app']} {best_app_row['price']}"
+            if best_app_row and best_app_row["app"] == "Kalshi"
+            else f"{best_app_row['app']} · SportsGameOdds"
+            if best_app_row
+            else "SportsGameOdds"
+        )
+
+        # Match ESPN/Odds API event ID if teams line up so Slip auto-loads cleanly
+        matched_eid = info["event_id"]
+        for g_eid, g_home, g_away, _, _ in target_games:
+            if gshort == f"{short_team(g_away)} @ {short_team(g_home)}":
+                matched_eid = g_eid
+                break
+
+        cards.append(
+            {
+                "event_id": matched_eid,
+                "sport": sport,
+                "game_short": gshort,
+                "player": player,
+                "stat_key": mkey,
+                "stat_label": stat_label,
+                "line": line_f,
+                "side": best_side,
+                "true_prob": true_prob,
+                "true_over": true_over,
+                "true_under": true_under,
+                "opp_prob": opp_prob,
+                "best_ev": best_ev,
+                "best_app": best_app_row["app"] if best_app_row else "PrizePicks",
+                "best_app_tag": best_app_tag,
+                "kalshi_cents": k_under_c if best_side == "Under" else k_over_c,
+                "sharp_over_odds": sharp_over_odds,
+                "sharp_under_odds": sharp_under_odds,
+                "anchor_tier": anchor_tier,
+                "agreement": agreement,
+                "sources": source_rows,
+                "app_rows": app_rows,
+                "has_kalshi": (k_under_c is not None or k_over_c is not None),
+                "has_pp": has_pp,
+                "has_ud": has_ud,
+            }
+        )
+    return cards
+
+
+def _build_kalshi_standalone_cards(
+    kalshi_markets: List[Dict[str, Any]],
+    sport: str,
+    target_games: List[Tuple[str, str, str, str, str]],
+    stat_market_key: str,
+) -> List[Dict[str, Any]]:
+    """Build honest Tier 3 (No sharp anchor) cards from live single-leg Kalshi prop markets."""
+    prefix_to_stat = (
+        {
+            "KXNBAPTS": ("player_points", "Points"),
+            "KXNBAREB": ("player_rebounds", "Rebounds"),
+            "KXNBAAST": ("player_assists", "Assists"),
+            "KXNBA3PT": ("player_threes", "Threes"),
+            "KXNBABLK": ("player_blocks", "Blocks"),
+            "KXNBASTL": ("player_steals", "Steals"),
+            "KXNBAPRA": ("player_points_rebounds_assists", "PRA"),
+        }
+        if sport == "NBA"
+        else {
+            "KXNFLPASSYDS": ("player_pass_yds", "Pass Yds"),
+            "KXNFLRUSHYDS": ("player_rush_yds", "Rush Yds"),
+            "KXNFLRECYDS": ("player_reception_yds", "Rec Yds"),
+            "KXNFLREC": ("player_receptions", "Receptions"),
+            "KXNFLPASSATT": ("player_pass_attempts", "Pass Att"),
+            "KXNFLTD": ("player_anytime_td", "TDs"),
+        }
+    )
+
+    out: List[Dict[str, Any]] = []
+    for m in kalshi_markets:
+        tkr = str(m.get("ticker", "") or "").upper()
+        matched_stat: Optional[Tuple[str, str]] = None
+        for pfx, sinfo in prefix_to_stat.items():
+            if tkr.startswith(pfx):
+                matched_stat = sinfo
+                break
+        if not matched_stat:
+            continue
+        mkey, stat_lbl = matched_stat
+        if stat_market_key != "all" and mkey != stat_market_key:
+            continue
+
+        title = str(m.get("title", "") or "").strip()
+        # Extract player name & line from patterns like "LeBron James: 24.5+ points" or "Player Over 1.5 threes"
+        line_match = re.search(r"(\d+(?:\.\d+)?)\+?", title)
+        if not line_match:
+            continue
+        try:
+            line_val = float(line_match.group(1))
+        except Exception:
+            continue
+        if ":" in title:
+            player_guess = title.split(":", 1)[0].strip()
+        else:
+            player_guess = re.sub(r"(over|under|to score|to record|to make|more than|at least).*$", "", title, flags=re.I).strip()
+        player_guess = re.sub(r"\s+", " ", player_guess).strip(" -·:")
+        if len(player_guess) < 3 or len(player_guess) > 40:
+            continue
+
+        yes_ask = m.get("yes_ask")
+        no_ask = m.get("no_ask")
+        if yes_ask is None and no_ask is None:
+            continue
+        if yes_ask is not None:
+            side = "Over"
+            ask_c = float(yes_ask)
+        else:
+            side = "Under"
+            ask_c = float(no_ask)  # type: ignore[arg-type]
+
+        needs_p = kalshi_breakeven(ask_c)
+        # Match game tag if teams appear in title, else show generic sport tag
+        game_short = sport
+        eid = f"kalshi_{tkr}"
+        for g_eid, g_home, g_away, _, _ in target_games:
+            aw_ab = short_team(g_away)
+            hm_ab = short_team(g_home)
+            if aw_ab in tkr or hm_ab in tkr:
+                game_short = f"{aw_ab} @ {hm_ab}"
+                eid = g_eid
+                break
+
+        app_rows = [
+            {
+                "app": "Kalshi",
+                "side": side,
+                "label": f"Kalshi {side}",
+                "price": f"{int(round(ask_c))}¢",
+                "needs": needs_p,
+                "true": needs_p,
+                "ev": 0.0,
+                "is_live": True,
+            }
+        ]
+        out.append(
+            {
+                "event_id": eid,
+                "sport": sport,
+                "game_short": game_short,
+                "player": player_guess,
+                "stat_key": mkey,
+                "stat_label": stat_lbl,
+                "line": line_val,
+                "side": side,
+                "true_prob": needs_p,
+                "true_over": needs_p if side == "Over" else (1.0 - needs_p),
+                "true_under": (1.0 - needs_p) if side == "Over" else needs_p,
+                "opp_prob": 1.0 - needs_p,
+                "best_ev": -0.01,
+                "best_app": "Kalshi",
+                "best_app_tag": f"Kalshi {int(round(ask_c))}¢ · Tier 3 (No sharp anchor)",
+                "kalshi_cents": ask_c,
+                "sharp_over_odds": None,
+                "sharp_under_odds": None,
+                "anchor_tier": "Tier 3 (No sharp anchor)",
+                "agreement": "No sharp books",
+                "sources": [],
+                "app_rows": app_rows,
+                "has_kalshi": True,
+                "has_pp": False,
+                "has_ud": False,
+            }
+        )
+        if len(out) >= 45:
+            break
+    return out
 
 
 # =============================================================================
