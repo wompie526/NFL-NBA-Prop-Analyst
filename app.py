@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 2.6
+NFL & NBA Player Prop Analyst — Version 2.7
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -7,6 +7,7 @@ No coding jargon. Graceful fallback whenever a live feed is unavailable.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import html
 import io
 import json
@@ -18,6 +19,7 @@ try:
 except Exception:
     ZoneInfo = None  # type: ignore
 
+import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
@@ -45,13 +47,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v2.6",
+    page_title="Prop Analyst — v2.7",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "2.6"
+APP_VERSION = "2.7"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -106,6 +108,17 @@ BOOKMAKER_LABELS: Dict[str, str] = {
 }
 
 SHARP_PRIORITY = ["pinnacle", "draftkings", "fanduel", "betmgm", "williamhill_us", "caesars", "espnbet"]
+BOOK_WEIGHTS: Dict[str, float] = {
+    "pinnacle": 4.0,
+    "draftkings": 2.0,
+    "fanduel": 2.0,
+    "betmgm": 1.2,
+    "caesars": 1.2,
+    "williamhill_us": 1.2,
+    "espnbet": 1.0,
+    "betrivers": 1.0,
+    "fanatics": 1.0,
+}
 
 SPORT_TO_ODDS_KEY = {
     "NBA": "basketball_nba",
@@ -644,6 +657,94 @@ def inject_css() -> None:
             color: #fbbf24;
             vertical-align: middle;
         }}
+        .gap-badge {{
+            display: inline-block;
+            margin-left: 6px;
+            padding: 1px 6px;
+            border-radius: 6px;
+            font-size: 0.64rem;
+            font-weight: 700;
+            color: {ACCENT_AMBER};
+            background: rgba(245, 158, 11, 0.14);
+            border: 1px solid rgba(245, 158, 11, 0.45);
+            vertical-align: middle;
+        }}
+        .sim-wrap {{
+            background: {BG_ELEVATED};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 10px;
+            padding: 10px 12px 8px 12px;
+            margin: 8px 0 10px 0;
+        }}
+        .sim-bars {{
+            display: flex;
+            align-items: flex-end;
+            gap: 4px;
+            height: 92px;
+            padding-top: 8px;
+            border-bottom: 1px solid {BORDER_COLOR};
+        }}
+        .sim-bin {{
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: flex-end;
+            height: 100%;
+            min-width: 0;
+        }}
+        .sim-bar {{
+            width: 100%;
+            border-radius: 4px 4px 0 0;
+            min-height: 2px;
+        }}
+        .sim-bar-over {{ background: {ACCENT_LIME}; }}
+        .sim-bar-under {{ background: #475569; }}
+        .sim-bar-line {{
+            outline: 1.5px solid {ACCENT_AMBER};
+            outline-offset: -1px;
+        }}
+        .sim-x {{
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.66rem;
+            color: {TEXT_MUTED};
+            margin-top: 4px;
+        }}
+        .l10-dots {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 8px;
+            align-items: center;
+        }}
+        .l10-dot {{
+            display: inline-block;
+            padding: 2px 6px;
+            border-radius: 999px;
+            font-size: 0.66rem;
+            font-weight: 700;
+            line-height: 1.2;
+        }}
+        .l10-over {{
+            background: rgba(16, 185, 129, 0.16);
+            border: 1px solid rgba(16, 185, 129, 0.55);
+            color: {ACCENT_LIME};
+        }}
+        .l10-under {{
+            background: rgba(100, 116, 139, 0.18);
+            border: 1px solid rgba(100, 116, 139, 0.45);
+            color: #cbd5e1;
+        }}
+        .disc-note {{
+            font-size: 0.74rem;
+            color: {TEXT_MUTED};
+            background: {BG_CARD};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 8px;
+            padding: 7px 10px;
+            margin: 6px 0 8px 0;
+        }}
 
         /* Feed badge pill */
         .feed-pill {{
@@ -759,6 +860,159 @@ def prob_to_american(prob: Optional[float]) -> str:
     val = round(((1.0 - prob) / prob) * 100)
     return f"+{val}"
 
+
+def run_prop_simulation(
+    player: str,
+    stat_label: str,
+    sport: str,
+    mean: float,
+    sd: float,
+    line: float,
+    is_skewed: bool = False,
+    n_sims: int = 10000,
+) -> Dict[str, Any]:
+    """Run a deterministic 10,000-game player prop simulation using the right curve shape.
+
+    - Discrete count (Poisson / Negative Binomial) for low-count stats (Threes, Blocks, Steals, TDs, Receptions, low Assists/Rebounds).
+    - Right-skewed lognormal for explosive yardage stats (Rush Yds, Rec Yds, or flagged skewed presets).
+    - Symmetric normal (floored at 0) for higher-count volume stats (Points, PRA, Pass Yds, Pass Att, Carries).
+    """
+    m = max(0.05, float(mean))
+    s = max(0.1, float(sd))
+    seed_raw = f"{sport}|{normalize_name(player)}|{stat_label}|{m:.2f}|{s:.2f}|{is_skewed}"
+    seed_int = int(hashlib.md5(seed_raw.encode("utf-8")).hexdigest()[:8], 16)
+    rng = np.random.default_rng(seed_int)
+
+    low_count_stats = {"Threes", "Blocks", "Steals", "TDs", "Receptions"}
+    use_discrete = (stat_label in low_count_stats) or (stat_label in ("Assists", "Rebounds") and m <= 7.0)
+    use_lognormal = (not use_discrete) and (is_skewed or stat_label in ("Rush Yds", "Rec Yds"))
+
+    if use_discrete:
+        var = s * s
+        if var > m * 1.08:
+            # Overdispersed discrete counts (Negative Binomial keeps exact integers)
+            r_param = (m * m) / max(1e-6, var - m)
+            p_param = r_param / (r_param + m)
+            samples = rng.negative_binomial(n=max(0.25, r_param), p=min(0.999, max(0.001, p_param)), size=n_sims).astype(float)
+            dist_kind = "negbin"
+            dist_label = "Whole-number count curve (Negative Binomial)"
+        else:
+            samples = rng.poisson(lam=m, size=n_sims).astype(float)
+            dist_kind = "poisson"
+            dist_label = "Whole-number count curve (Poisson)"
+    elif use_lognormal:
+        sigma2 = math.log(1.0 + (s * s) / (m * m))
+        sigma = math.sqrt(sigma2)
+        mu = math.log(m) - 0.5 * sigma2
+        samples = rng.lognormal(mean=mu, sigma=sigma, size=n_sims)
+        dist_kind = "lognormal"
+        dist_label = "Right-skewed curve (big games pull average up)"
+    else:
+        samples = np.clip(rng.normal(loc=m, scale=s, size=n_sims), 0.0, None)
+        dist_kind = "normal"
+        dist_label = "Symmetric bell curve (floored at 0)"
+
+    over_pct = float(np.mean(samples > line)) if line >= 0 else 0.5
+    under_pct = float(np.mean(samples < line)) if line >= 0 else 0.5
+    push_pct = max(0.0, 1.0 - over_pct - under_pct)
+    # No-push win probability for fair-odds display on whole-number lines
+    denom = max(1e-6, over_pct + under_pct)
+    nopush_over = over_pct / denom
+    nopush_under = under_pct / denom
+
+    median_v = float(np.median(samples))
+    mean_sim = float(np.mean(samples))
+    p10 = float(np.percentile(samples, 10))
+    p90 = float(np.percentile(samples, 90))
+
+    return {
+        "samples": samples,
+        "n_sims": int(n_sims),
+        "dist_kind": dist_kind,
+        "dist_label": dist_label,
+        "over_pct": over_pct,
+        "under_pct": under_pct,
+        "push_pct": push_pct,
+        "nopush_over": nopush_over,
+        "nopush_under": nopush_under,
+        "median": median_v,
+        "mean_sim": mean_sim,
+        "p10": p10,
+        "p90": p90,
+        "fair_over_odds": prob_to_american(nopush_over),
+        "fair_under_odds": prob_to_american(nopush_under),
+        "fair_line": median_v,
+    }
+
+
+def render_sim_range_chart_html(
+    sim_res: Dict[str, Any],
+    prop_line: float,
+    last10_vals: Optional[List[float]] = None,
+) -> str:
+    """Build a lightweight HTML/CSS 10,000-run distribution chart with posted-line highlight & L10 dots."""
+    samples = sim_res["samples"]
+    is_discrete = sim_res["dist_kind"] in ("poisson", "negbin")
+    hi_cap = max(float(np.percentile(samples, 98)), prop_line + 1.0)
+
+    bars_html: List[str] = []
+    if is_discrete:
+        max_k = int(min(18, max(math.ceil(hi_cap), math.ceil(prop_line) + 2)))
+        counts = [int(np.sum(samples == k)) for k in range(max_k)]
+        # Fold tail into final bin
+        tail_cnt = int(np.sum(samples >= max_k))
+        counts.append(tail_cnt)
+        mx = max(1, max(counts))
+        labels = [str(k) for k in range(max_k)] + [f"{max_k}+"]
+        for k, cnt in enumerate(counts):
+            pct_h = max(3, int(round((cnt / mx) * 100)))
+            is_over = (k > prop_line)
+            cls = "sim-bar sim-bar-over" if is_over else "sim-bar sim-bar-under"
+            # Mark the exact bucket bordering the posted line
+            if k == int(math.ceil(prop_line)) and prop_line > 0:
+                cls += " sim-bar-line"
+            tip = f"{labels[k]}: {cnt/sim_res['n_sims']*100:.1f}%"
+            bars_html.append(f'<div class="sim-bin" title="{html.escape(tip)}"><div class="{cls}" style="height:{pct_h}%;"></div></div>')
+        x_left = "0"
+        x_mid = f"Line {prop_line:g} (amber)"
+        x_right = labels[-1]
+    else:
+        lo_v = max(0.0, float(np.percentile(samples, 1)))
+        hi_v = max(lo_v + 1.0, hi_cap)
+        n_bins = 16
+        hist, edges = np.histogram(samples, bins=n_bins, range=(lo_v, hi_v))
+        mx = max(1, int(hist.max()))
+        for idx, cnt in enumerate(hist):
+            mid = 0.5 * (float(edges[idx]) + float(edges[idx + 1]))
+            pct_h = max(3, int(round((int(cnt) / mx) * 100)))
+            cls = "sim-bar sim-bar-over" if mid >= prop_line else "sim-bar sim-bar-under"
+            if float(edges[idx]) <= prop_line < float(edges[idx + 1]):
+                cls += " sim-bar-line"
+            tip = f"{edges[idx]:.0f}–{edges[idx+1]:.0f}: {int(cnt)/sim_res['n_sims']*100:.1f}%"
+            bars_html.append(f'<div class="sim-bin" title="{html.escape(tip)}"><div class="{cls}" style="height:{pct_h}%;"></div></div>')
+        x_left = f"{lo_v:.0f}"
+        x_mid = f"Line {prop_line:g} (amber)"
+        x_right = f"{hi_v:.0f}"
+
+    dots_html = ""
+    if last10_vals:
+        chip_parts = ['<span style="font-size:0.68rem;color:#94a3b8;margin-right:2px;">Last 10:</span>']
+        for v in last10_vals[:10]:
+            d_cls = "l10-dot l10-over" if float(v) > prop_line else "l10-dot l10-under"
+            chip_parts.append(f'<span class="{d_cls}">{float(v):g}</span>')
+        dots_html = f'<div class="l10-dots">{"".join(chip_parts)}</div>'
+
+    return (
+        f'<div class="sim-wrap">'
+        f'<div style="display:flex;justify-content:space-between;font-size:0.72rem;color:{TEXT_MUTED};margin-bottom:2px;">'
+        f'<span>10,000-Game Range · {html.escape(sim_res["dist_label"])}</span>'
+        f'<span><span style="color:{ACCENT_LIME};">■</span> Over &nbsp; <span style="color:#64748b;">■</span> Under</span>'
+        f'</div>'
+        f'<div class="sim-bars">{"".join(bars_html)}</div>'
+        f'<div class="sim-x"><span>{html.escape(x_left)}</span><span style="color:{ACCENT_AMBER};font-weight:700;">{html.escape(x_mid)}</span><span>{html.escape(x_right)}</span></div>'
+        f'{dots_html}'
+        f'</div>'
+    )
 
 def fmt_american(odds: Optional[float]) -> str:
     if odds is None:
@@ -1912,6 +2166,7 @@ def fetch_espn_nba_gamelog(athlete_id: str, stat_label: str) -> Tuple[Optional[D
         {
             "l10_mean": _mean(s10_vals),
             "l10_sd": _sd(s10_vals),
+            "l10_vals": [float(v) for v in s10_vals],
             "szn_mean": _mean(szn_vals),
             "l10_min": _mean(min10_vals),
             "szn_min": _mean(minszn_vals),
@@ -2006,6 +2261,7 @@ def fetch_nba_last10_avg(
                             {
                                 "l10_mean": float(s10.mean()),
                                 "l10_sd": float(s10.std()) if len(s10) > 1 else 0.0,
+                                "l10_vals": [float(v) for v in s10.tolist()],
                                 "szn_mean": float(szn.mean()),
                                 "l10_min": float(last10["MIN_NUM"].mean()),
                                 "szn_min": float(df["MIN_NUM"].mean()),
@@ -2076,6 +2332,7 @@ def fetch_nfl_last10_avg(player_name: str, stat_label: str) -> Tuple[Optional[Di
             {
                 "l10_mean": float(s10.mean()),
                 "l10_sd": float(s10.std()) if len(s10) > 1 else 0.0,
+                "l10_vals": [float(v) for v in s10.tolist()],
                 "szn_mean": float(series_all.mean()),
                 "l10_min": 0.0,
                 "szn_min": 0.0,
@@ -2260,17 +2517,24 @@ def build_board_props(
         if not over_probs:
             continue
 
-        # Tier 1 Pinnacle if present, else consensus average across 2-way books
+        # Weighted sharp consensus (Pinnacle weighted highest, then DK/FD > softer books)
+        w_sum = sum(BOOK_WEIGHTS.get(r["key"], 1.0) for r in source_rows)
+        weighted_over = sum(r["over_chance"] * BOOK_WEIGHTS.get(r["key"], 1.0) for r in source_rows) / max(1e-6, w_sum)
         if pinnacle_over_p is not None:
-            true_over = pinnacle_over_p
-            anchor_tier = "Tier 1 (Pinnacle)"
+            true_over = weighted_over if len(source_rows) >= 2 else pinnacle_over_p
+            anchor_tier = "Tier 1 (Pinnacle weighted)" if len(source_rows) >= 2 else "Tier 1 (Pinnacle)"
         else:
-            true_over = sum(over_probs) / len(over_probs)
-            anchor_tier = f"Tier 2 ({len(over_probs)} books)" if len(over_probs) >= 2 else "Tier 2 (1 book)"
+            true_over = weighted_over
+            anchor_tier = f"Tier 2 ({len(over_probs)} books weighted)" if len(over_probs) >= 2 else "Tier 2 (1 book)"
 
         true_under = 1.0 - true_over
         spread_pp = (max(over_probs) - min(over_probs)) * 100.0 if len(over_probs) > 1 else 0.0
-        agreement = "High agreement" if spread_pp <= 4.0 else "Split line"
+        if spread_pp > 5.5:
+            agreement = f"Wide gap ({spread_pp:.1f} pp)"
+        elif spread_pp > 3.5:
+            agreement = f"Split line ({spread_pp:.1f} pp)"
+        else:
+            agreement = "High agreement"
 
         # Recommended stronger side for card headline
         if true_under >= true_over:
@@ -2361,6 +2625,7 @@ def build_board_props(
                 "sharp_under_odds": sharp_under_odds,
                 "anchor_tier": anchor_tier,
                 "agreement": agreement,
+                "spread_pp": spread_pp,
                 "sources": source_rows,
                 "app_rows": app_rows,
                 "has_kalshi": (k_under_c is not None or k_over_c is not None),
@@ -2485,16 +2750,23 @@ def _build_sgo_backup_cards(
         if not over_probs:
             continue
 
+        w_sum = sum(BOOK_WEIGHTS.get(r["key"], 1.0) for r in source_rows)
+        weighted_over = sum(r["over_chance"] * BOOK_WEIGHTS.get(r["key"], 1.0) for r in source_rows) / max(1e-6, w_sum)
         if pinnacle_over_p is not None:
-            true_over = pinnacle_over_p
-            anchor_tier = "Tier 1 (Pinnacle · SGO)"
+            true_over = weighted_over if len(source_rows) >= 2 else pinnacle_over_p
+            anchor_tier = "Tier 1 (Pinnacle weighted · SGO)" if len(source_rows) >= 2 else "Tier 1 (Pinnacle · SGO)"
         else:
-            true_over = sum(over_probs) / len(over_probs)
-            anchor_tier = f"Tier 2 ({len(over_probs)} books · SGO)" if len(over_probs) >= 2 else "Tier 2 (1 book · SGO)"
+            true_over = weighted_over
+            anchor_tier = f"Tier 2 ({len(over_probs)} books weighted · SGO)" if len(over_probs) >= 2 else "Tier 2 (1 book · SGO)"
 
         true_under = 1.0 - true_over
         spread_pp = (max(over_probs) - min(over_probs)) * 100.0 if len(over_probs) > 1 else 0.0
-        agreement = "High agreement" if spread_pp <= 4.0 else "Split line"
+        if spread_pp > 5.5:
+            agreement = f"Wide gap ({spread_pp:.1f} pp)"
+        elif spread_pp > 3.5:
+            agreement = f"Split line ({spread_pp:.1f} pp)"
+        else:
+            agreement = "High agreement"
         best_side = "Under" if true_under >= true_over else "Over"
         true_prob = true_under if best_side == "Under" else true_over
         opp_prob = 1.0 - true_prob
@@ -2570,6 +2842,7 @@ def _build_sgo_backup_cards(
                 "sharp_under_odds": sharp_under_odds,
                 "anchor_tier": anchor_tier,
                 "agreement": agreement,
+                "spread_pp": spread_pp,
                 "sources": source_rows,
                 "app_rows": app_rows,
                 "has_kalshi": (k_under_c is not None or k_over_c is not None),
@@ -3060,7 +3333,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
                 <div class="prop-card">
                   <div class="prop-left">
                     <div class="prop-player">{html.escape(c['player'])}</div>
-                    <div class="prop-line">{html.escape(c['side'])} {html.escape(line_clean)} {html.escape(c['stat_label'])}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(c['stat_label'], float(c['line'])) else ''}</div>
+                    <div class="prop-line">{html.escape(c['side'])} {html.escape(line_clean)} {html.escape(c['stat_label'])}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(c['stat_label'], float(c['line'])) else ''}{'<span class="gap-badge">Wide gap — double-check news</span>' if float(c.get('spread_pp', 0.0)) > 5.5 else ''}</div>
                     <div class="prop-meta">{html.escape(c['game_short'])} · {html.escape(c['best_app_tag'])}</div>
                   </div>
                   <div class="prop-right">
@@ -3091,6 +3364,8 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
                     "true_over": float(c["true_over"]) if c.get("true_over") is not None else None,
                     "true_under": float(c["true_under"]) if c.get("true_under") is not None else None,
                     "anchor_tier": c["anchor_tier"],
+                    "spread_pp": float(c.get("spread_pp", 0.0)),
+                    "agreement": c.get("agreement", "High agreement"),
                     "auto_load_logs": True,
                 }
                 st.session_state["prefill_pick"] = dict(pick_payload)
@@ -3102,6 +3377,8 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
         with st.expander("View prices & books", expanded=False):
             if is_volatile_half_line(c["stat_label"], float(c["line"])):
                 st.warning("Volatile 0.5 line — confirm the real multiplier inside PrizePicks or Underdog before betting.")
+            if float(c.get("spread_pp", 0.0)) > 5.5:
+                st.warning(f"Wide gap — double-check news ({c['spread_pp']:.1f} pp spread between books). Check injuries and starting lineups before betting.")
             # App prices table
             app_html = [
                 f'<div class="detail-title"><span>App prices at {html.escape(line_clean)}</span></div>',
@@ -3140,6 +3417,10 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
             app_html.append("</tbody></table>")
             st.markdown("".join(app_html), unsafe_allow_html=True)
 
+    st.markdown(
+        '<div class="disc-note"><strong>Discipline check:</strong> Straight single props are usually softer than correlated multi-leg combos. For a $20 bankroll, stick to flat tiny stakes ($0.50–$1.00).</div>',
+        unsafe_allow_html=True,
+    )
     with st.expander("How the numbers work", expanded=False):
         st.write(
             "- **True %** removes the sportsbook fee (vig) from two-way Over/Under odds using the Power method. "
@@ -3654,9 +3935,37 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
 
         # Mark projection as real ONLY when logs loaded OR user typed a non-zero Mean
         proj_is_real = proj_mean > 0.0
+        sim_res: Optional[Dict[str, Any]] = None
         if proj_is_real and prop_line > 0:
-            proj_over_prob = prob_over_line(proj_mean, proj_sd, prop_line, is_skewed)
-            st.write(f"Curve probability at {prop_line:g}: **Over {proj_over_prob*100:.1f}%** · **Under {(1-proj_over_prob)*100:.1f}%**")
+            sim_res = run_prop_simulation(
+                player=player_name or "Player",
+                stat_label=stat_label,
+                sport=sport,
+                mean=proj_mean,
+                sd=proj_sd,
+                line=prop_line,
+                is_skewed=is_skewed,
+                n_sims=10000,
+            )
+            proj_over_prob = sim_res["nopush_over"]
+            sim_cushion = (sim_res["median"] - prop_line) if side == "Over" else (prop_line - sim_res["median"])
+            cushion_lbl = f"+{sim_cushion:.1f}" if sim_cushion >= 0 else f"{sim_cushion:.1f}"
+
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Sim Over %", f"{sim_res['over_pct']*100:.1f}%", sim_res["fair_over_odds"])
+            m2.metric("Sim Under %", f"{sim_res['under_pct']*100:.1f}%", sim_res["fair_under_odds"])
+            m3.metric("Typical (Median)", f"{sim_res['median']:.1f}", f"Avg {sim_res['mean_sim']:.1f}")
+            m4.metric("10th–90th Range", f"{sim_res['p10']:.1f}–{sim_res['p90']:.1f}", f"{cushion_lbl} {stat_label} cushion")
+
+            st.caption(
+                f"Fair value vs. posted **{prop_line:g} {stat_label}**: Simulated fair line is **{sim_res['fair_line']:.1f}** "
+                f"({cushion_lbl} unit {'cushion' if sim_cushion >= 0 else 'deficit'} on **{side}**). "
+                f"Fair odds: Over **{sim_res['fair_over_odds']}** · Under **{sim_res['fair_under_odds']}**"
+                + (f" · Push: {sim_res['push_pct']*100:.1f}%" if sim_res["push_pct"] >= 0.005 else "")
+            )
+
+            l10_dots = loaded_logs.get("l10_vals") if isinstance(loaded_logs, dict) else None
+            st.markdown(render_sim_range_chart_html(sim_res, prop_line, l10_dots), unsafe_allow_html=True)
 
             # Deduplicated Alternate-Line Ladder Pricer (5 distinct ascending lines!)
             step = 1.0 if (sport == "NBA" and prop_line < 12) else (2.0 if sport == "NBA" else (5.0 if prop_line >= 30 else 1.0))
@@ -3703,6 +4012,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             horizontal=True,
             index=0 if st.session_state["sizing_mode"].startswith("Tiered") else 1,
         )
+        st.caption("Straight single props remain the softest market. For a $20 bankroll, flat tiny stakes ($0.50–$1.00) beat aggressive sizing every time.")
 
     # -------------------------------------------------------------------------
     # COMBINE MODEL & COMPUTE VERDICT (STEP 5 BREAK-EVEN GATE)
@@ -3717,11 +4027,13 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
         confidence = "Medium"
 
     # Market Sanity Check (>8% gap warning) — ONLY when a real/loaded/user-entered projection exists
+    if prefill and prefill.get("player") == player_name and prefill.get("stat_label") == stat_label and float(prefill.get("spread_pp", 0.0)) > 5.5:
+        st.warning(f"Wide gap — double-check news: Sharp books disagree by {float(prefill['spread_pp']):.1f} pp on this line. Verify injuries and starting lineups before betting.")
     if sharp_prob_over is not None:
         if proj_is_real and proj_over_prob is not None:
             gap = abs(proj_over_prob - sharp_prob_over) * 100.0
             if gap > 8.0:
-                st.warning(f"Market Sanity Check ({gap:.1f}% gap between your projection and sharp odds): Ask yourself — what does the market know that I don't?")
+                st.warning(f"Wide gap — double-check news ({gap:.1f}% gap between 10k simulator and sharp odds): Ask yourself — what does the market know that I don't?")
         else:
             st.info("Pull player logs in Step 2 or enter your own average in Step 4 to compare against sharp odds.")
 
