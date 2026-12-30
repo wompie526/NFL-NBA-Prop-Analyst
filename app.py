@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 2.7
+NFL & NBA Player Prop Analyst — Version 2.8
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -47,13 +47,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v2.7",
+    page_title="Prop Analyst — v2.8",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "2.7"
+APP_VERSION = "2.8"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -3480,13 +3480,33 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     active_event_id = sel_game["event_id"] if sel_game else f"manual_{sport}"
     active_key = f"{sport}_{active_event_id}"
 
-    # v2.3 Bug Fix #1: auto-reset Step 3 game numbers whenever Sport or Matchup changes!
+    # v2.8 Bug Fix: robustly initialize Step 3 game environment on matchup change OR missing keys
+    def_home = (sel_game["home"] if (sel_game and sel_game.get("home")) else "") or (
+        prefill.get("home_team", "") if (prefill and prefill.get("event_id") == active_event_id) else ""
+    )
+    def_spread = (
+        float(sel_game["spread_home"])
+        if (sel_game and sel_game.get("spread_home") is not None)
+        else 0.0
+    )
+    def_total = (
+        float(sel_game["total"])
+        if (sel_game and sel_game.get("total") is not None)
+        else 0.0
+    )
     if st.session_state.get("last_matchup_key") != active_key:
         st.session_state["last_matchup_key"] = active_key
-        st.session_state[f"home_team_{active_key}"] = sel_game["home"] if sel_game else ""
-        st.session_state[f"spread_{active_key}"] = float(sel_game["spread_home"]) if (sel_game and sel_game.get("spread_home") is not None) else 0.0
-        st.session_state[f"total_{active_key}"] = float(sel_game["total"]) if (sel_game and sel_game.get("total") is not None) else (225.5 if sport == "NBA" else 44.5)
+        st.session_state[f"home_team_{active_key}"] = def_home
+        st.session_state[f"spread_{active_key}"] = def_spread
+        st.session_state[f"total_{active_key}"] = def_total
         st.session_state[f"b2b_{active_key}"] = False
+    else:
+        if not st.session_state.get(f"home_team_{active_key}") and def_home:
+            st.session_state[f"home_team_{active_key}"] = def_home
+        if f"spread_{active_key}" not in st.session_state or st.session_state.get(f"spread_{active_key}") is None:
+            st.session_state[f"spread_{active_key}"] = def_spread
+        if f"total_{active_key}" not in st.session_state or st.session_state.get(f"total_{active_key}") is None:
+            st.session_state[f"total_{active_key}"] = def_total
 
     # Live player dropdown filtered strictly to the two teams in this matchup
     roster_players: List[str] = []
@@ -3862,20 +3882,34 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
         with e2:
             spread_val = st.number_input("Home team spread", -30.0, 30.0, step=0.5, key=f"spread_{active_key}")
         with e3:
-            total_val = st.number_input("Game total (O/U)", 20.0, 270.0, step=0.5, key=f"total_{active_key}")
+            total_val = st.number_input("Game total (O/U)", 0.0, 270.0, step=0.5, key=f"total_{active_key}")
 
-        implied_home = (total_val / 2.0) - (spread_val / 2.0)
-        implied_away = (total_val / 2.0) + (spread_val / 2.0)
-        st.caption(f"Implied team totals — Home: **{implied_home:.1f}** · Away: **{implied_away:.1f}**" + (" (NFL avg ~22.5)" if sport == "NFL" else ""))
+        if total_val > 0.0:
+            implied_home = (total_val / 2.0) - (spread_val / 2.0)
+            implied_away = (total_val / 2.0) + (spread_val / 2.0)
+            st.caption(
+                f"Implied team totals — Home: **{implied_home:.1f}** · Away: **{implied_away:.1f}**"
+                + (" (NFL avg ~22.5)" if sport == "NFL" else "")
+            )
+        else:
+            st.caption("Live spread/total not posted yet (showing **Missing**). Enter them manually above to see implied team totals.")
 
-        if sport == "NFL" and home_team_val:
-            ws, is_dome, wstatus = fetch_stadium_wind(home_team_val)
-            wind_note = wstatus
-            st.caption(f"Live stadium weather: **{wstatus}**" + (" · Heavy wind (15+ mph)!" if (ws is not None and ws >= 15.0 and not is_dome) else ""))
+        if sport == "NFL":
+            if home_team_val:
+                ws, is_dome, wstatus = fetch_stadium_wind(home_team_val)
+                wind_note = wstatus
+                st.caption(
+                    f"Live stadium weather: **{wstatus}**"
+                    + (" · Heavy wind (15+ mph)!" if (ws is not None and ws >= 15.0 and not is_dome) else "")
+                )
+            else:
+                st.caption("Live stadium weather: **Missing** (enter Home team above to pull wind/dome status).")
             st.text_input("Defense vs position / O-line notes", key=f"s3_nfl_def_{active_key}")
+            if total_val > 0.0 and abs(spread_val) >= 11.5:
+                st.warning("Blowout risk flag: spread is 11.5+ points.")
         else:
             b2b = st.checkbox("Back-to-back game (0 days rest)", key=f"b2b_{active_key}")
-            if abs(spread_val) >= 11.5:
+            if total_val > 0.0 and abs(spread_val) >= 11.5:
                 st.warning("Blowout risk flag: spread is 11.5+ points.")
             if b2b:
                 st.caption("Fatigue flag: back-to-back (0 days rest).")
