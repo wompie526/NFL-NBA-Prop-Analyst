@@ -1405,12 +1405,50 @@ def fetch_kalshi_markets(sport: str) -> Tuple[List[Dict[str, Any]], str]:
                     continue
             except Exception:
                 continue
+        floor_strike = None
+        if m.get("floor_strike") is not None:
+            try:
+                floor_strike = float(m["floor_strike"])
+            except Exception:
+                floor_strike = None
+        # Also parse trailing integer from ticker like KXNBA3PT-26DEC03CLECHI-CLEDMITCHELL45-3
+        ticker_strike = None
+        t_parts = ticker.split("-")
+        if len(t_parts) >= 4:
+            try:
+                ticker_strike = float(t_parts[-1])
+            except Exception:
+                ticker_strike = None
+        # Parse "15+" or "over 14.5" from combined title/subtitle when floor_strike is missing
+        title_plus_num = None
+        m_plus = re.search(r"(\d+(?:\.\d+)?)\s*\+", combined)
+        if m_plus:
+            try:
+                title_plus_num = float(m_plus.group(1))
+            except Exception:
+                title_plus_num = None
+        title_over_num = None
+        m_ov = re.search(r"(?:over|under|o/u)\s*(\d+(?:\.\d+)?)", combined, flags=re.I)
+        if m_ov:
+            try:
+                title_over_num = float(m_ov.group(1))
+            except Exception:
+                title_over_num = None
+
         seen_tickers.add(ticker)
         cleaned.append(
             {
                 "ticker": ticker,
+                "event_ticker": str(m.get("event_ticker", "") or "").upper(),
+                "series_ticker": str(m.get("series_ticker", "") or ticker.split("-")[0]).upper(),
                 "title": combined,
+                "title_raw": title,
                 "title_norm": normalize_name(combined),
+                "floor_strike": floor_strike,
+                "ticker_strike": ticker_strike,
+                "title_plus_num": title_plus_num,
+                "title_over_num": title_over_num,
+                "strike_type": str(m.get("strike_type", "") or "").lower(),
                 "yes_ask": yes_ask,
                 "no_ask": no_ask,
                 "volume": volume,
@@ -1426,13 +1464,34 @@ def match_kalshi_price(
     side: str,
     stat_label: str = "",
 ) -> Optional[float]:
-    """Strict match for a single-leg player prop ask in cents on Kalshi."""
+    """Match sportsbook/DFS half-point line (e.g. 14.5) to Kalshi '15+' / floor_strike / ticker format."""
     pnorm = normalize_name(player)
     if not pnorm or not kalshi_markets:
         return None
     parts = pnorm.split()
+    first = parts[0] if parts else ""
     last = parts[-1] if parts else pnorm
+    # Key insight: sportsbook Over 14.5 == Kalshi "15+" (>= 15) for integer stats!
+    is_half = abs((line % 1.0) - 0.5) < 0.05
+    plus_target = float(math.ceil(line)) if is_half else float(round(line))
     line_str = f"{line:.1f}".rstrip("0").rstrip(".")
+    plus_str = f"{int(round(plus_target))}+"
+
+    series_map = {
+        "Points": ("kxnbapts",),
+        "Rebounds": ("kxnbareb",),
+        "Assists": ("kxnbaast",),
+        "Threes": ("kxnba3pt",),
+        "Blocks": ("kxnbablk",),
+        "Steals": ("kxnbastl",),
+        "PRA": ("kxnbapra",),
+        "Pass Yds": ("kxnflpassyds",),
+        "Rush Yds": ("kxnflrushyds",),
+        "Rec Yds": ("kxnflrecyds",),
+        "Receptions": ("kxnflrec",),
+        "Pass Att": ("kxnflpassatt",),
+        "TDs": ("kxnfltd",),
+    }
     stat_kw_map = {
         "Points": ("point", "pts"),
         "Rebounds": ("rebound", "reb"),
@@ -1440,22 +1499,56 @@ def match_kalshi_price(
         "Threes": ("three", "3pt", "3-point", "3 point"),
         "Blocks": ("block", "blk"),
         "Steals": ("steal", "stl"),
-        "PRA": ("pra", "points, rebounds", "points + rebounds"),
+        "PRA": ("pra", "points rebounds", "points + rebounds"),
         "Pass Yds": ("pass", "passing"),
         "Rush Yds": ("rush", "rushing"),
         "Rec Yds": ("receiving", "rec"),
         "Receptions": ("reception", "catch"),
     }
+    pfx_tuple = series_map.get(stat_label, ())
     kws = stat_kw_map.get(stat_label, ())
+
     for m in kalshi_markets:
         tnorm = m.get("title_norm", "")
-        tkr = m.get("ticker", "").lower()
-        if last not in tnorm:
+        tkr_low = m.get("ticker", "").lower()
+        title_raw = m.get("title", "")
+
+        # 1) Stat check (series prefix OR keyword match)
+        if pfx_tuple and any(tkr_low.startswith(px) for px in pfx_tuple):
+            pass
+        elif kws and any(k in tnorm or k in tkr_low for k in kws):
+            pass
+        elif pfx_tuple or kws:
             continue
-        if kws and not any(k in tnorm or k in tkr for k in kws):
+
+        # 2) Player check (full name, last+first initial, or last name in title/ticker)
+        full_hit = pnorm in tnorm
+        last_hit = last in tnorm or (len(last) >= 4 and last in tkr_low)
+        first_init_ok = (not first) or (first in tnorm) or (f"{first[0]}{last}" in tkr_low)
+        if not (full_hit or (last_hit and first_init_ok)):
             continue
-        if line_str not in m.get("title", "") and str(line) not in m.get("title", ""):
+
+        # 3) Line check (exact half-point OR Kalshi "N+" threshold OR ticker/floor_strike)
+        line_ok = False
+        fs = m.get("floor_strike")
+        ts = m.get("ticker_strike")
+        tp = m.get("title_plus_num")
+        to = m.get("title_over_num")
+
+        if fs is not None and (abs(fs - line) <= 0.05 or (is_half and abs(fs - plus_target) <= 0.05)):
+            line_ok = True
+        elif tp is not None and abs(tp - plus_target) <= 0.05:
+            line_ok = True
+        elif to is not None and abs(to - line) <= 0.05:
+            line_ok = True
+        elif ts is not None and (abs(ts - plus_target) <= 0.05 or abs(ts - line) <= 0.05):
+            line_ok = True
+        elif plus_str in title_raw or line_str in title_raw:
+            line_ok = True
+
+        if not line_ok:
             continue
+
         if side.lower() == "over" and m.get("yes_ask") and m["yes_ask"] > 0:
             return float(m["yes_ask"])
         if side.lower() == "under" and m.get("no_ask") and m["no_ask"] > 0:
@@ -2774,9 +2867,26 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
         f'<div class="count-line">{len(filtered)} props · <span class="{ev_cls}">{pos_ev_count} +EV</span></div>',
         unsafe_allow_html=True,
     )
-    with st.expander(f"Feed check · {len(games)} games · {len(cards)} props · Kalshi {kalshi_count}", expanded=(len(cards) == 0)):
+    kalshi_matched_cnt = sum(1 for c in cards if c.get("has_kalshi"))
+    k_all_cached, _ = fetch_kalshi_markets(sport)
+    k_prop_prefixes = (
+        ("KXNBAPTS", "KXNBAREB", "KXNBAAST", "KXNBA3PT", "KXNBABLK", "KXNBASTL", "KXNBAPRA")
+        if sport == "NBA"
+        else ("KXNFLPASSYDS", "KXNFLRUSHYDS", "KXNFLRECYDS", "KXNFLREC", "KXNFLPASSATT", "KXNFLTD")
+    )
+    k_prop_markets = [m for m in k_all_cached if str(m.get("ticker", "")).startswith(k_prop_prefixes)]
+    with st.expander(f"Feed check · {len(games)} games · {len(cards)} props · Kalshi {kalshi_matched_cnt}/{len(k_prop_markets)} matched", expanded=(len(cards) == 0)):
         st.write(f"- **The Odds API:** {games_status} ({len(games)} games, {len(cards)} props · {len(get_odds_api_keys())}/3 keys found)")
-        st.write(f"- **Kalshi:** {kalshi_status} ({kalshi_count} single-leg markets after dropping combos/empty asks/zero volume)")
+        st.write(
+            f"- **Kalshi:** {kalshi_status} ({kalshi_count} single-leg markets · "
+            f"**{len(k_prop_markets)}** {sport} player props · **{kalshi_matched_cnt}** matched a Board card)"
+        )
+        if kalshi_matched_cnt == 0 and k_prop_markets:
+            samples = [f"`{m['ticker']}` — {m.get('title_raw', m['title'])}" for m in k_prop_markets[:2]]
+            st.caption("Sample Kalshi player-prop markets: " + " | ".join(samples))
+        elif kalshi_matched_cnt == 0 and k_all_cached:
+            samples = [f"`{m['ticker']}` — {m.get('title_raw', m['title'])}" for m in k_all_cached[:2]]
+            st.caption("Sample Kalshi markets (none matched prop prefixes): " + " | ".join(samples))
         st.write(f"- **SportsGameOdds:** {sgo_status} ({sgo_count} lines · {len(get_sgo_keys())}/2 keys found)")
 
     if not filtered:
