@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 2.5
+NFL & NBA Player Prop Analyst — Version 2.6
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -45,13 +45,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v2.5",
+    page_title="Prop Analyst — v2.6",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "2.5"
+APP_VERSION = "2.6"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -1450,9 +1450,13 @@ def fetch_kalshi_markets(sport: str) -> Tuple[List[Dict[str, Any]], str]:
                 ticker_strike = float(t_parts[-1])
             except Exception:
                 ticker_strike = None
-        # Parse "15+" or "over 14.5" from combined title/subtitle when floor_strike is missing
+        # Parse "N+" ONLY when anchored directly before a stat word (avoids dates/IDs/random digits)
         title_plus_num = None
-        m_plus = re.search(r"(\d+(?:\.\d+)?)\s*\+", combined)
+        m_plus = re.search(
+            r"\b(\d+(?:\.\d+)?)\s*\+\s*(?:points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3-?pointers?|3pt|blocks?|blks?|steals?|stls?|pra|yards?|yds|receptions?|catches?|attempts?|carries?|tds?|touchdowns?)\b",
+            combined,
+            flags=re.I,
+        )
         if m_plus:
             try:
                 title_plus_num = float(m_plus.group(1))
@@ -1465,6 +1469,9 @@ def fetch_kalshi_markets(sport: str) -> Tuple[List[Dict[str, Any]], str]:
                 title_over_num = float(m_ov.group(1))
             except Exception:
                 title_over_num = None
+        # Extract player name portion before ":" when Kalshi formats "Player Name: 2+ assists"
+        title_player_raw = title.split(":", 1)[0].strip() if ":" in title else ""
+        title_player_norm = normalize_name(title_player_raw) if title_player_raw else ""
 
         seen_tickers.add(ticker)
         cleaned.append(
@@ -1475,6 +1482,7 @@ def fetch_kalshi_markets(sport: str) -> Tuple[List[Dict[str, Any]], str]:
                 "title": combined,
                 "title_raw": title,
                 "title_norm": normalize_name(combined),
+                "title_player_norm": title_player_norm,
                 "floor_strike": floor_strike,
                 "ticker_strike": ticker_strike,
                 "title_plus_num": title_plus_num,
@@ -1494,19 +1502,28 @@ def match_kalshi_price(
     line: float,
     side: str,
     stat_label: str = "",
+    sharp_prob: Optional[float] = None,
 ) -> Optional[float]:
-    """Match sportsbook/DFS half-point line (e.g. 14.5) to Kalshi '15+' / floor_strike / ticker format."""
+    """Strictly match a sportsbook/DFS line to an exact Kalshi player prop threshold & side.
+
+    Equivalence rules (integer stats):
+      - Over X.5  <-> YES (yes_ask) on (X+1)+
+      - Under X.5 <-> NO  (no_ask)  on (X+1)+  (NEVER yes_ask for Under)
+
+    Guardrail:
+      - Rejects any auto-match whose ask differs from `sharp_prob` by > 20 percentage points
+        to prevent bogus triple-digit EV from wrong thresholds or mismatched legs.
+    """
     pnorm = normalize_name(player)
     if not pnorm or not kalshi_markets:
         return None
-    parts = pnorm.split()
-    first = parts[0] if parts else ""
-    last = parts[-1] if parts else pnorm
-    # Key insight: sportsbook Over 14.5 == Kalshi "15+" (>= 15) for integer stats!
+    side_low = side.strip().lower()
+    if side_low not in ("over", "under"):
+        return None
+
     is_half = abs((line % 1.0) - 0.5) < 0.05
     plus_target = float(math.ceil(line)) if is_half else float(round(line))
-    line_str = f"{line:.1f}".rstrip("0").rstrip(".")
-    plus_str = f"{int(round(plus_target))}+"
+    p_word_re = re.compile(rf"\b{re.escape(pnorm)}\b")
 
     series_map = {
         "Points": ("kxnbapts",),
@@ -1521,69 +1538,95 @@ def match_kalshi_price(
         "Rec Yds": ("kxnflrecyds",),
         "Receptions": ("kxnflrec",),
         "Pass Att": ("kxnflpassatt",),
+        "Carries": ("kxnflrushyds",),
         "TDs": ("kxnfltd",),
     }
     stat_kw_map = {
         "Points": ("point", "pts"),
         "Rebounds": ("rebound", "reb"),
         "Assists": ("assist", "ast"),
-        "Threes": ("three", "3pt", "3-point", "3 point"),
+        "Threes": ("three", "3pt", "3 point", "3-point"),
         "Blocks": ("block", "blk"),
         "Steals": ("steal", "stl"),
-        "PRA": ("pra", "points rebounds", "points + rebounds"),
+        "PRA": ("pra", "points rebounds"),
         "Pass Yds": ("pass", "passing"),
         "Rush Yds": ("rush", "rushing"),
-        "Rec Yds": ("receiving", "rec"),
+        "Rec Yds": ("receiving",),
         "Receptions": ("reception", "catch"),
+        "Pass Att": ("pass attempt", "passing attempt"),
+        "TDs": ("touchdown", " td "),
     }
     pfx_tuple = series_map.get(stat_label, ())
     kws = stat_kw_map.get(stat_label, ())
+    if not pfx_tuple and not kws:
+        return None
 
     for m in kalshi_markets:
         tnorm = m.get("title_norm", "")
+        t_player = m.get("title_player_norm", "")
         tkr_low = m.get("ticker", "").lower()
-        title_raw = m.get("title", "")
 
-        # 1) Stat check (series prefix OR keyword match)
+        # 1) Exact stat series prefix OR exact stat keyword check
+        stat_ok = False
         if pfx_tuple and any(tkr_low.startswith(px) for px in pfx_tuple):
-            pass
-        elif kws and any(k in tnorm or k in tkr_low for k in kws):
-            pass
-        elif pfx_tuple or kws:
+            stat_ok = True
+        elif kws and any(k in tnorm for k in kws):
+            stat_ok = True
+        if not stat_ok:
             continue
 
-        # 2) Player check (full name, last+first initial, or last name in title/ticker)
-        full_hit = pnorm in tnorm
-        last_hit = last in tnorm or (len(last) >= 4 and last in tkr_low)
-        first_init_ok = (not first) or (first in tnorm) or (f"{first[0]}{last}" in tkr_low)
-        if not (full_hit or (last_hit and first_init_ok)):
+        # 2) Exact normalized player name match (never loose partial last-name matching)
+        if t_player:
+            if t_player != pnorm:
+                continue
+        elif not p_word_re.search(tnorm):
             continue
 
-        # 3) Line check (exact half-point OR Kalshi "N+" threshold OR ticker/floor_strike)
-        line_ok = False
+        # 3) Unambiguous numeric threshold check (strict priority order, NO loose substring checks)
         fs = m.get("floor_strike")
         ts = m.get("ticker_strike")
         tp = m.get("title_plus_num")
         to = m.get("title_over_num")
 
-        if fs is not None and (abs(fs - line) <= 0.05 or (is_half and abs(fs - plus_target) <= 0.05)):
-            line_ok = True
-        elif tp is not None and abs(tp - plus_target) <= 0.05:
-            line_ok = True
-        elif to is not None and abs(to - line) <= 0.05:
-            line_ok = True
-        elif ts is not None and (abs(ts - plus_target) <= 0.05 or abs(ts - line) <= 0.05):
-            line_ok = True
-        elif plus_str in title_raw or line_str in title_raw:
-            line_ok = True
+        threshold_ok = False
+        if fs is not None:
+            # Kalshi floor_strike is typically the integer threshold (e.g. 2 for "2+" = Over 1.5)
+            # or occasionally the exact half-point (1.5). Match strictly.
+            if abs(fs - plus_target) <= 0.01 or (is_half and abs(fs - line) <= 0.01):
+                threshold_ok = True
+        elif ts is not None:
+            if abs(ts - plus_target) <= 0.01:
+                threshold_ok = True
+        elif tp is not None:
+            if abs(tp - plus_target) <= 0.01:
+                threshold_ok = True
+        elif to is not None:
+            if abs(to - line) <= 0.01:
+                threshold_ok = True
 
-        if not line_ok:
+        if not threshold_ok:
             continue
 
-        if side.lower() == "over" and m.get("yes_ask") and m["yes_ask"] > 0:
-            return float(m["yes_ask"])
-        if side.lower() == "under" and m.get("no_ask") and m["no_ask"] > 0:
-            return float(m["no_ask"])
+        # 4) Strict side mapping: Over X.5 -> yes_ask; Under X.5 -> no_ask (NEVER yes_ask for Under)
+        ask_val: Optional[float] = None
+        if side_low == "over":
+            raw_ask = m.get("yes_ask")
+            if raw_ask is not None and 0 < float(raw_ask) < 100:
+                ask_val = float(raw_ask)
+        else:
+            raw_ask = m.get("no_ask")
+            if raw_ask is not None and 0 < float(raw_ask) < 100:
+                ask_val = float(raw_ask)
+
+        if ask_val is None:
+            continue
+
+        # 5) Sanity guardrail: reject asks diverging > 20 percentage points from sharp fair probability
+        if sharp_prob is not None and abs((ask_val / 100.0) - sharp_prob) > 0.20:
+            continue
+
+        return ask_val
+
     return None
 
 
@@ -2241,8 +2284,8 @@ def build_board_props(
 
         # Platform prices & EV comparisons (Kalshi, Underdog, PrizePicks)
         stat_label = MARKET_TO_LABEL.get(mkey, mkey.replace("player_", "").replace("_", " ").title())
-        k_under_c = match_kalshi_price(kalshi_markets, player, line_f, "Under", stat_label)
-        k_over_c = match_kalshi_price(kalshi_markets, player, line_f, "Over", stat_label)
+        k_under_c = match_kalshi_price(kalshi_markets, player, line_f, "Under", stat_label, sharp_prob=true_under)
+        k_over_c = match_kalshi_price(kalshi_markets, player, line_f, "Over", stat_label, sharp_prob=true_over)
 
         # Fallback estimate for display comparison only when Kalshi live match is absent:
         # We clearly mark Kalshi as live vs "No match" — never invent fake Kalshi prices!
@@ -2456,8 +2499,8 @@ def _build_sgo_backup_cards(
         true_prob = true_under if best_side == "Under" else true_over
         opp_prob = 1.0 - true_prob
 
-        k_under_c = match_kalshi_price(kalshi_markets, player, line_f, "Under", stat_label)
-        k_over_c = match_kalshi_price(kalshi_markets, player, line_f, "Over", stat_label)
+        k_under_c = match_kalshi_price(kalshi_markets, player, line_f, "Under", stat_label, sharp_prob=true_under)
+        k_over_c = match_kalshi_price(kalshi_markets, player, line_f, "Over", stat_label, sharp_prob=true_over)
         has_pp = bool(info["has_pp"])
         has_ud = bool(info["has_ud"])
 
@@ -3032,7 +3075,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
             btn_key = f"add_{idx}_{c['event_id']}_{normalize_name(c['player'])}_{c['stat_key']}_{c['line']}"
             if st.button("＋", use_container_width=True, key=btn_key, help="Send this prop straight to Slip"):
                 gm_obj = next((g for g in games if g["event_id"] == c["event_id"]), None)
-                st.session_state["prefill_pick"] = {
+                pick_payload = {
                     "sport": c["sport"],
                     "event_id": c["event_id"],
                     "away_team": gm_obj["away"] if gm_obj else "",
@@ -3045,9 +3088,13 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
                     "kalshi_cents": int(round(c["kalshi_cents"])) if c.get("kalshi_cents") else 52,
                     "sharp_over_odds": int(round(c["sharp_over_odds"])) if c.get("sharp_over_odds") is not None else None,
                     "sharp_under_odds": int(round(c["sharp_under_odds"])) if c.get("sharp_under_odds") is not None else None,
+                    "true_over": float(c["true_over"]) if c.get("true_over") is not None else None,
+                    "true_under": float(c["true_under"]) if c.get("true_under") is not None else None,
                     "anchor_tier": c["anchor_tier"],
                     "auto_load_logs": True,
                 }
+                st.session_state["prefill_pick"] = dict(pick_payload)
+                st.session_state["active_board_pick"] = dict(pick_payload)
                 st.session_state["active_tab"] = "Slip"
                 st.rerun()
 
@@ -3109,7 +3156,26 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
 
 def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     sport = st.session_state["sport"]
-    prefill = st.session_state.pop("prefill_pick", None)
+    # One-shot jump flag from Board '+' (clears stale widget selections ONCE on arrival)
+    just_jumped = st.session_state.pop("prefill_pick", None)
+    if just_jumped:
+        st.session_state["active_board_pick"] = dict(just_jumped)
+        # Clear stale matchup/player/stat/side/plat widget keys so the newly tapped pick displays immediately
+        ev_k = f"{sport}_{just_jumped.get('event_id', '')}"
+        p_norm_j = normalize_name(just_jumped.get("player", ""))
+        for stale_k in (
+            f"slip_matchup_{sport}",
+            f"slip_player_opt_{ev_k}",
+            f"slip_stat_{ev_k}",
+            f"slip_side_{ev_k}_{p_norm_j}",
+            f"slip_plat_{ev_k}",
+            f"slip_kcents_{ev_k}",
+        ):
+            st.session_state.pop(stale_k, None)
+    # Persistent pick context across reruns so Line, Side, and Sharp Odds never reset to 0.00 / MISSING DATA
+    prefill = st.session_state.get("active_board_pick")
+    if prefill and prefill.get("sport") != sport:
+        prefill = None
 
     # Matchup dropdown (live from The Odds API + manual fallback)
     matchup_options = [g["label"] for g in games] + ["Enter matchup manually"]
@@ -3354,6 +3420,16 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                 sharp_under_val = int(sharp_under_in)
                 sharp_source_used = src_dropdown if src_dropdown != "Auto (The Odds API)" else matched_source
                 st.success(f"Stripped fair chances — **Over: {f_ov*100:.1f}%** · **Under: {f_un*100:.1f}%** ({sharp_source_used})")
+        elif (
+            prefill
+            and prefill.get("player") == player_name
+            and prefill.get("stat_label") == stat_label
+            and prefill.get("true_over") is not None
+            and anchor_tier_sel != "Tier 3 (Missing)"
+        ):
+            sharp_prob_over = float(prefill["true_over"])
+            sharp_source_used = prefill.get("anchor_tier", "Board match")
+            st.success(f"Preserved Board fair chances — **Over: {sharp_prob_over*100:.1f}%** · **Under: {(1.0 - sharp_prob_over)*100:.1f}%** ({sharp_source_used})")
         else:
             st.info("Enter both **Over Odds** and **Under Odds** (non-zero) to calculate the sharp fair price.")
 
@@ -3384,7 +3460,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     loaded_logs_key = f"nba_logs_{player_stat_key}"
 
     # Auto-load player game logs when arriving from Board '+' (cached & guarded once per player+stat)
-    if prefill and prefill.get("auto_load_logs") and player_name:
+    if prefill and prefill.get("auto_load_logs") and player_name and prefill.get("player") == player_name and prefill.get("stat_label") == stat_label:
         aw_tm = prefill.get("away_team") or (sel_game["away"] if sel_game else "")
         hm_tm = prefill.get("home_team") or (sel_game["home"] if sel_game else "")
         with st.spinner(f"Loading recent logs for {player_name}..."):
@@ -3398,6 +3474,8 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                 home_team=hm_tm,
                 force=False,
             )
+        if isinstance(st.session_state.get("active_board_pick"), dict):
+            st.session_state["active_board_pick"]["auto_load_logs"] = False
 
     loaded_logs = st.session_state.get(loaded_logs_key)
     loaded_msg = st.session_state.get(f"nba_logs_msg_{player_stat_key}", "")
