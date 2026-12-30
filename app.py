@@ -1,3 +1,4 @@
+
 """
 NFL & NBA Player Prop Analyst — Version 2.4
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
@@ -358,13 +359,21 @@ def inject_css() -> None:
             padding: 0.3rem 0.78rem !important;
             min-height: 32px !important;
         }}
+        :root {{
+            --primary-color: #10b981 !important;
+        }}
         div[data-testid="stPills"] button[aria-pressed="true"],
         div[data-testid="stPills"] button[kind="pillsActive"],
+        div[data-testid="stPills"] button[data-testid*="pillsActive"],
         div[data-testid="stButtonGroup"] button[aria-pressed="true"],
         div[data-testid="stButtonGroup"] button[kind="pillsActive"],
+        div[data-testid="stButtonGroup"] button[data-testid*="pillsActive"],
         div[data-testid="stButtonGroup"] button[kind="segmented_controlActive"],
+        div[data-testid="stButtonGroup"] button[data-testid*="segmented_controlActive"],
         div[data-testid="stSegmentedControl"] button[aria-pressed="true"],
         div[data-testid="stSegmentedControl"] button[kind="segmented_controlActive"],
+        button[data-testid="stBaseButton-pillsActive"],
+        button[data-testid="stBaseButton-segmented_controlActive"],
         button[data-baseweb="tag"][aria-checked="true"] {{
             background-color: rgba(16, 185, 129, 0.14) !important;
             border: 1.5px solid #10b981 !important;
@@ -897,25 +906,30 @@ def get_sgo_keys() -> List[str]:
 
 
 def odds_api_get(url: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
-    """Call The Odds API rotating through ODDS_API_KEY_1..3 on 401/429."""
+    """Call The Odds API rotating through ODDS_API_KEY_1..3 on 401/429 with clear error details."""
     keys = get_odds_api_keys()
     if not keys:
-        return None, "Missing"
-    last_status = "Missing"
+        return None, "No key configured"
+    errors: List[str] = []
     for idx, api_key in enumerate(keys, start=1):
         p = dict(params)
         p["apiKey"] = api_key
         try:
             r = requests.get(url, params=p, timeout=12)
             if r.status_code == 200:
-                return r.json(), f"Loaded (Key {idx})"
+                rem = r.headers.get("x-requests-remaining", "")
+                rem_txt = f" · {rem} left" if rem else ""
+                return r.json(), f"Loaded (Key {idx}{rem_txt})"
             if r.status_code in (401, 429):
-                last_status = "Key Limit Reached"
+                label = "quota limit" if r.status_code == 429 else "invalid key"
+                errors.append(f"Key {idx}: HTTP {r.status_code} ({label})")
                 continue
-            last_status = f"Error {r.status_code}"
-        except Exception:
-            last_status = "Missing"
-    return None, last_status
+            errors.append(f"Key {idx}: HTTP {r.status_code}")
+        except requests.Timeout:
+            errors.append(f"Key {idx}: timeout")
+        except Exception as exc:
+            errors.append(f"Key {idx}: {type(exc).__name__}")
+    return None, "Error — " + " · ".join(errors)
 
 
 def sgo_api_get(url: str, params: Dict[str, Any]) -> Tuple[Optional[Any], str]:
@@ -958,6 +972,9 @@ def fetch_upcoming_games(sport: str) -> Tuple[List[Dict[str, Any]], str]:
         },
     )
     if not isinstance(data, list):
+        espn_games = _fetch_espn_scoreboard_games(sport)
+        if espn_games:
+            return espn_games, f"ESPN schedule backup (Odds API: {status})"
         return [], status
 
     games: List[Dict[str, Any]] = []
@@ -1005,14 +1022,64 @@ def fetch_upcoming_games(sport: str) -> Tuple[List[Dict[str, Any]], str]:
                 "total": total_line,
             }
         )
+    if not games:
+        espn_games = _fetch_espn_scoreboard_games(sport)
+        if espn_games:
+            return espn_games, f"ESPN schedule backup (Odds API: {status})"
     return games, status
+
+
+def _fetch_espn_scoreboard_games(sport: str) -> List[Dict[str, Any]]:
+    """Free ESPN scoreboard fallback so upcoming game pills still appear if Odds API hits quota."""
+    path_sport, league = SPORT_TO_ESPN.get(sport, ("basketball", "nba"))
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{path_sport}/{league}/scoreboard"
+    try:
+        r = requests.get(url, timeout=8)
+        if r.status_code != 200:
+            return []
+        events = r.json().get("events", []) or []
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    for ev in events[:16]:
+        comps = ev.get("competitions", []) or []
+        if not comps:
+            continue
+        comp = comps[0]
+        competitors = comp.get("competitors", []) or []
+        home_tm, away_tm = "", ""
+        for c in competitors:
+            tname = str((c.get("team") or {}).get("displayName", "") or "")
+            if c.get("homeAway") == "home":
+                home_tm = tname
+            elif c.get("homeAway") == "away":
+                away_tm = tname
+        if not home_tm or not away_tm:
+            continue
+        commence = str(ev.get("date", "") or "")
+        out.append(
+            {
+                "event_id": f"espn_{ev.get('id', '')}",
+                "sport": sport,
+                "home": home_tm,
+                "away": away_tm,
+                "home_abbr": short_team(home_tm),
+                "away_abbr": short_team(away_tm),
+                "label": f"{away_tm} @ {home_tm}",
+                "pill": format_matchup_pill(away_tm, home_tm, commence),
+                "commence": commence,
+                "spread_home": None,
+                "total": None,
+            }
+        )
+    return out
 
 
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_event_props(sport: str, event_id: str, markets: Tuple[str, ...]) -> Tuple[List[Dict[str, Any]], str]:
     """Fetch player prop markets for one game from The Odds API."""
-    if not event_id or not markets:
-        return [], "Missing"
+    if not event_id or not markets or str(event_id).startswith("espn_"):
+        return [], "Odds API unavailable for this event"
     odds_sport = SPORT_TO_ODDS_KEY.get(sport, "basketball_nba")
     url = f"https://api.the-odds-api.com/v4/sports/{odds_sport}/events/{event_id}/odds"
     data, status = odds_api_get(
@@ -2011,8 +2078,8 @@ def render_top_header(games_status: str, kalshi_status: str, sgo_status: str, es
         )
 
     # Count active live feeds out of 6
-    odds_ok = bool(get_odds_api_keys())
-    sgo_ok = bool(get_sgo_keys())
+    odds_ok = bool(get_odds_api_keys()) and games_status.startswith("Loaded")
+    sgo_ok = bool(get_sgo_keys()) and not sgo_status.startswith(("Error", "Missing", "Key Limit"))
     kalshi_ok = kalshi_status in ("Ready", "Loaded")
     espn_ok = espn_status == "Loaded"
     meteo_ok = True  # public, no key
@@ -2073,7 +2140,7 @@ def render_nav_tabs() -> None:
 # TAB 1: BOARD (PROPHQ-STYLE LIVE RANKED PROP SCANNER)
 # =============================================================================
 
-def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
+def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_status: str = "Ready", sgo_status: str = "Ready", kalshi_count: int = 0, sgo_count: int = 0) -> None:
     sport = st.session_state["sport"]
     game_tuple = tuple(
         (g["event_id"], g["home"], g["away"], g["label"], g["pill"]) for g in games
@@ -2200,6 +2267,10 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
         f'<div class="count-line">{len(filtered)} props · <span class="{ev_cls}">{pos_ev_count} +EV</span></div>',
         unsafe_allow_html=True,
     )
+    with st.expander(f"Feed check · {len(games)} games · {len(cards)} props · Kalshi {kalshi_count}", expanded=(len(cards) == 0)):
+        st.write(f"- **The Odds API:** {games_status} ({len(games)} games, {len(cards)} props · {len(get_odds_api_keys())}/3 keys found)")
+        st.write(f"- **Kalshi:** {kalshi_status} ({kalshi_count} single-leg markets after dropping combos/empty asks/zero volume)")
+        st.write(f"- **SportsGameOdds:** {sgo_status} ({sgo_count} lines · {len(get_sgo_keys())}/2 keys found)")
 
     if not filtered:
         total_other_apps = len(cards)
@@ -2210,6 +2281,9 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str) -> None:
         elif games:
             empty_head = "No live props matched this filter right now"
             empty_sub = "Tap Refresh odds above, switch to All apps / All stats, or add a prop manually on the Slip tab."
+        elif get_odds_api_keys():
+            empty_head = "The Odds API didn't return live games right now"
+            empty_sub = f"{games_status}. Check Feed check above, tap Refresh live odds, or add a prop manually on the Slip tab."
         else:
             empty_head = "No live props loaded yet"
             empty_sub = "Connect your Odds API key in Streamlit Secrets or add a prop manually on the Slip tab."
@@ -3205,17 +3279,29 @@ def main() -> None:
     inject_css()
 
     sport = st.session_state["sport"]
-    games, games_status = fetch_upcoming_games(sport)
-    _, kalshi_status = fetch_kalshi_markets(sport)
-    _, sgo_status = fetch_sgo_dfs_lines(sport)
-    _, espn_status = fetch_espn_teams(sport)
+    try:
+        games, games_status = fetch_upcoming_games(sport)
+    except Exception as exc:
+        games, games_status = [], f"Error — {type(exc).__name__}"
+    try:
+        kalshi_list, kalshi_status = fetch_kalshi_markets(sport)
+    except Exception as exc:
+        kalshi_list, kalshi_status = [], f"Error — {type(exc).__name__}"
+    try:
+        sgo_list, sgo_status = fetch_sgo_dfs_lines(sport)
+    except Exception as exc:
+        sgo_list, sgo_status = [], f"Error — {type(exc).__name__}"
+    try:
+        _, espn_status = fetch_espn_teams(sport)
+    except Exception as exc:
+        espn_status = f"Error — {type(exc).__name__}"
 
     render_top_header(games_status, kalshi_status, sgo_status, espn_status)
     render_nav_tabs()
 
     tab = st.session_state["active_tab"]
     if tab == "Board":
-        render_board_tab(games, games_status)
+        render_board_tab(games, games_status, kalshi_status, sgo_status, len(kalshi_list), len(sgo_list))
     elif tab == "Slip":
         render_slip_tab(games)
     elif tab == "Results":
