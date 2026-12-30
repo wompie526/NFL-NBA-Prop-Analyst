@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 2.4
+NFL & NBA Player Prop Analyst — Version 2.5
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -45,13 +45,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v2.4",
+    page_title="Prop Analyst — v2.5",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "2.4"
+APP_VERSION = "2.5"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -226,6 +226,23 @@ PLATFORM_HURDLES = {
     "PrizePicks": 0.5434,  # 5-Pick Flex implied per-leg hurdle
     "Underdog": 0.5495,    # standard multiplier implied per-leg hurdle
 }
+
+PAYOUT_PRESETS: Dict[str, Optional[float]] = {
+    "Default (PP 54.34% · UD 54.95%)": None,
+    "PP 5-Pick Flex (54.34%)": 0.5434,
+    "PP 6-Pick Flex (54.21%)": 0.5421,
+    "PP 3-Pick Power (57.74%)": 0.5774,
+    "PP 2-Pick Power (57.74%)": 0.5774,
+    "UD Standard (54.95%)": 0.5495,
+    "Custom %": -1.0,
+}
+
+VOLATILE_STATS = {"Threes", "Blocks", "Steals", "TDs"}
+
+
+def is_volatile_half_line(stat_label: str, line: float) -> bool:
+    """Flag low-count 0.5 lines (Threes, Blocks, Steals, TDs, or any 0.5 line) as volatile."""
+    return line <= 0.55 or (stat_label in VOLATILE_STATS and line <= 0.55)
 
 
 # =============================================================================
@@ -612,6 +629,20 @@ def inject_css() -> None:
             color: {TEXT_PRIMARY};
             margin-top: 1px;
             font-variant-numeric: tabular-nums;
+        }}
+
+        /* Volatile 0.5 line caution badge */
+        .vol-badge {{
+            display: inline-block;
+            font-size: 0.67rem;
+            font-weight: 700;
+            padding: 0.1rem 0.45rem;
+            margin-left: 0.35rem;
+            border-radius: 999px;
+            background: rgba(245, 158, 11, 0.14);
+            border: 1px solid rgba(245, 158, 11, 0.55);
+            color: #fbbf24;
+            vertical-align: middle;
         }}
 
         /* Feed badge pill */
@@ -2805,45 +2836,87 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
     sel_sort = pills_selector("Sort", sort_opts, st.session_state["board_sort"], key="pill_sort")
     st.session_state["board_sort"] = sel_sort
 
-    # Search box
-    search_q = st.text_input(
-        "Search players",
-        value=st.session_state["board_search"],
-        placeholder="Search players",
-        label_visibility="collapsed",
-        key="board_search_input",
-    )
-    st.session_state["board_search"] = search_q
+    # Search box + compact Payout / Multiplier Override
+    sb_col, pm_col = st.columns([2.2, 1.8], vertical_alignment="center")
+    with sb_col:
+        search_q = st.text_input(
+            "Search players",
+            value=st.session_state["board_search"],
+            placeholder="Search players",
+            label_visibility="collapsed",
+            key="board_search_input",
+        )
+        st.session_state["board_search"] = search_q
+    with pm_col:
+        payout_choice = st.selectbox(
+            "Payout / multiplier",
+            options=list(PAYOUT_PRESETS.keys()),
+            index=0,
+            label_visibility="collapsed",
+            key="board_payout_preset",
+        )
+    custom_override_p: Optional[float] = None
+    if payout_choice == "Custom %":
+        custom_override_p = st.number_input(
+            "Custom hurdle % (PrizePicks / Underdog)",
+            min_value=40.0,
+            max_value=75.0,
+            value=54.34,
+            step=0.1,
+            key="board_custom_hurdle_pct",
+        ) / 100.0
+    else:
+        custom_override_p = PAYOUT_PRESETS.get(payout_choice)
 
     # Load live board props (no fake fallback props!)
     cards, board_status, pulled_at = build_board_props(sport, game_tuple, sel_game_id, sel_stat_key)
     if pulled_at and not st.session_state.get("odds_pulled_at"):
         st.session_state["odds_pulled_at"] = pulled_at
 
-    # Filter by platform
+    # Filter by platform (+ live payout/multiplier override recalculation)
     filtered: List[Dict[str, Any]] = []
-    for c in cards:
+    short_preset = payout_choice.split(" (")[0] if payout_choice != "Default (PP 54.34% · UD 54.95%)" else ""
+    for orig_c in cards:
+        c = dict(orig_c)
+        if custom_override_p is not None and not str(c.get("anchor_tier", "")).startswith("Tier 3"):
+            new_rows = []
+            for r in c["app_rows"]:
+                nr = dict(r)
+                if nr["app"] in ("PrizePicks", "Underdog"):
+                    nr["needs"] = custom_override_p
+                    ev_new = calc_ev_pct(nr["true"], custom_override_p)
+                    nr["ev"] = ev_new if ev_new is not None else -99.0
+                    if short_preset:
+                        nr["price"] = f"{short_preset} ({custom_override_p*100:.2f}%)"
+                new_rows.append(nr)
+            c["app_rows"] = new_rows
+            side_rows = [r for r in new_rows if r["side"] == c["side"]]
+            if side_rows:
+                best_r = max(side_rows, key=lambda x: x["ev"])
+                c["best_ev"] = best_r["ev"]
+                c["best_app"] = best_r["app"]
+                if best_r["app"] == "Kalshi":
+                    c["best_app_tag"] = f"Kalshi {best_r['price']}"
+                else:
+                    c["best_app_tag"] = f"{best_r['app']} · {short_preset or f'{custom_override_p*100:.2f}%'}"
+
         if sel_plat == "Kalshi" and not c["has_kalshi"]:
             continue
         if sel_plat == "PrizePicks":
-            # Show matching side EV for PrizePicks even if SGO line wasn't tagged
             pp_rows = [r for r in c["app_rows"] if r["app"] == "PrizePicks" and r["side"] == c["side"]]
             if pp_rows:
-                c = dict(c)
                 c["best_ev"] = pp_rows[0]["ev"]
                 c["best_app"] = "PrizePicks"
-                c["best_app_tag"] = "PrizePicks · 5-Flex"
+                c["best_app_tag"] = f"PrizePicks · {short_preset or '5-Flex'}"
         elif sel_plat == "Underdog":
             ud_rows = [r for r in c["app_rows"] if r["app"] == "Underdog" and r["side"] == c["side"]]
             if ud_rows:
-                c = dict(c)
                 c["best_ev"] = ud_rows[0]["ev"]
                 c["best_app"] = "Underdog"
-                c["best_app_tag"] = "Underdog · Std"
+                c["best_app_tag"] = f"Underdog · {short_preset or 'Std'}"
         elif sel_plat == "Kalshi":
             k_rows = [r for r in c["app_rows"] if r["app"] == "Kalshi" and r["side"] == c["side"]]
             if k_rows:
-                c = dict(c)
                 c["best_ev"] = k_rows[0]["ev"]
                 c["best_app"] = "Kalshi"
                 c["best_app_tag"] = f"Kalshi {k_rows[0]['price']}"
@@ -2944,7 +3017,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
                 <div class="prop-card">
                   <div class="prop-left">
                     <div class="prop-player">{html.escape(c['player'])}</div>
-                    <div class="prop-line">{html.escape(c['side'])} {html.escape(line_clean)} {html.escape(c['stat_label'])}</div>
+                    <div class="prop-line">{html.escape(c['side'])} {html.escape(line_clean)} {html.escape(c['stat_label'])}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(c['stat_label'], float(c['line'])) else ''}</div>
                     <div class="prop-meta">{html.escape(c['game_short'])} · {html.escape(c['best_app_tag'])}</div>
                   </div>
                   <div class="prop-right">
@@ -2980,6 +3053,8 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
 
         # Expandable detail drawer inside each card
         with st.expander("View prices & books", expanded=False):
+            if is_volatile_half_line(c["stat_label"], float(c["line"])):
+                st.warning("Volatile 0.5 line — confirm the real multiplier inside PrizePicks or Underdog before betting.")
             # App prices table
             app_html = [
                 f'<div class="detail-title"><span>App prices at {html.escape(line_clean)}</span></div>',
@@ -3173,18 +3248,31 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             hurdle_p = kalshi_breakeven(kalshi_cents)
             platform_price_txt = f"{kalshi_cents}¢ (incl. fee)"
         elif platform == "PrizePicks":
-            pp_mode = st.selectbox("Payout type", ["5-Pick Flex (54.34%)", "Custom %"], key=f"slip_ppmode_{active_key}")
-            if pp_mode.startswith("5-Pick"):
-                hurdle_p = 0.5434
+            pp_opts = {
+                "5-Pick Flex (54.34%)": 0.5434,
+                "6-Pick Flex (54.21%)": 0.5421,
+                "3-Pick Power (57.74%)": 0.5774,
+                "2-Pick Power (57.74%)": 0.5774,
+                "Custom %": -1.0,
+            }
+            pp_mode = st.selectbox("Payout type", list(pp_opts.keys()), key=f"slip_ppmode_{active_key}")
+            if pp_opts[pp_mode] > 0:
+                hurdle_p = pp_opts[pp_mode]
             else:
-                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.34, 0.1) / 100.0
+                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.34, 0.1, key=f"slip_ppcust_{active_key}") / 100.0
             platform_price_txt = f"{hurdle_p*100:.2f}%"
         else:
-            ud_mode = st.selectbox("Payout type", ["Standard (54.95%)", "Custom %"], key=f"slip_udmode_{active_key}")
-            if ud_mode.startswith("Standard"):
-                hurdle_p = 0.5495
+            ud_opts = {
+                "Standard (54.95%)": 0.5495,
+                "3-Pick Power (57.74%)": 0.5774,
+                "2-Pick Power (57.74%)": 0.5774,
+                "Custom %": -1.0,
+            }
+            ud_mode = st.selectbox("Payout type", list(ud_opts.keys()), key=f"slip_udmode_{active_key}")
+            if ud_opts[ud_mode] > 0:
+                hurdle_p = ud_opts[ud_mode]
             else:
-                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.95, 0.1) / 100.0
+                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.95, 0.1, key=f"slip_udcust_{active_key}") / 100.0
             platform_price_txt = f"{hurdle_p*100:.2f}%"
 
     # -------------------------------------------------------------------------
@@ -3609,7 +3697,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
           <div class="hero-top">
             <div>
               <div style="font-size:1.05rem;font-weight:800;color:{TEXT_PRIMARY};">{html.escape(player_name or 'Select player')}</div>
-              <div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(side)} {prop_line:g} {html.escape(stat_label)} · {html.escape(platform)} {html.escape(platform_price_txt)}</div>
+              <div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(side)} {prop_line:g} {html.escape(stat_label)} · {html.escape(platform)} {html.escape(platform_price_txt)}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(stat_label, float(prop_line)) else ''}</div>
             </div>
             <div class="hero-badge {badge_cls}">{html.escape(verdict)}</div>
           </div>
@@ -3626,6 +3714,8 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
         unsafe_allow_html=True,
     )
 
+    if is_volatile_half_line(stat_label, float(prop_line)):
+        st.warning("Volatile 0.5 line — double-check the exact multiplier inside PrizePicks or Underdog before betting.")
     risk_text = st.text_input("Biggest risk (1 short sentence)", value="", placeholder="e.g., Blowout could cap 4th-quarter minutes.", key=f"slip_risk_{active_key}")
 
     act1, act2 = st.columns(2)
@@ -3809,18 +3899,28 @@ def render_log_tab() -> None:
     st.subheader("Post-Bet CLV & Calibration Log")
     log_df: pd.DataFrame = st.session_state["bet_log"]
 
+    if not log_df.empty:
+        n_bets = len(log_df)
+        plural = "s" if n_bets != 1 else ""
+        st.markdown(
+            f'<div class="fresh-banner" style="margin-bottom:0.55rem;">'
+            f'{n_bets} bet{plural} in your log — download a CSV backup periodically so nothing is lost if Streamlit restarts.'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+
     u1, u2 = st.columns(2)
     with u1:
         csv_bytes = log_df.to_csv(index=False).encode("utf-8")
         st.download_button(
-            "Download Log (CSV)",
+            "Export CSV Backup",
             data=csv_bytes,
             file_name="prop_analyst_clv_log.csv",
             mime="text/csv",
             use_container_width=True,
         )
     with u2:
-        uploaded = st.file_uploader("Upload Saved Log (CSV)", type=["csv"], label_visibility="collapsed")
+        uploaded = st.file_uploader("Restore / Import CSV", type=["csv"], help="Upload a previously exported CSV log backup")
         if uploaded is not None:
             try:
                 loaded_df = pd.read_csv(io.BytesIO(uploaded.read()))
