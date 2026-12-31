@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 2.8
+NFL & NBA Player Prop Analyst — Version 2.9
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -47,13 +47,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v2.8",
+    page_title="Prop Analyst — v2.9",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "2.8"
+APP_VERSION = "2.9"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -745,6 +745,184 @@ def inject_css() -> None:
             padding: 7px 10px;
             margin: 6px 0 8px 0;
         }}
+        .edge-meter-wrap {{
+            margin-top: 10px;
+            padding-top: 8px;
+            border-top: 1px solid {BORDER_COLOR};
+        }}
+        .edge-meter-head {{
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.70rem;
+            color: {TEXT_MUTED};
+            margin-bottom: 4px;
+        }}
+        .edge-track {{
+            position: relative;
+            height: 10px;
+            border-radius: 999px;
+            background: #1e293b;
+            border: 1px solid {BORDER_COLOR};
+            overflow: visible;
+        }}
+        .edge-fill {{
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            border-radius: 999px;
+        }}
+        .edge-hurdle {{
+            position: absolute;
+            top: -3px;
+            bottom: -3px;
+            width: 2.5px;
+            background: {ACCENT_AMBER};
+            border-radius: 2px;
+        }}
+        .edge-marker {{
+            position: absolute;
+            top: -3px;
+            width: 14px;
+            height: 14px;
+            border-radius: 999px;
+            transform: translateX(-50%);
+            border: 2px solid {BG_CARD};
+        }}
+        .l10-chart-wrap {{
+            background: {BG_ELEVATED};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 10px;
+            padding: 10px 10px 8px 10px;
+            margin: 8px 0 8px 0;
+        }}
+        .l10-chart-head {{
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 0.72rem;
+            color: {TEXT_MUTED};
+            margin-bottom: 6px;
+        }}
+        .l10-bars-box {{
+            position: relative;
+            display: flex;
+            align-items: flex-end;
+            gap: 5px;
+            height: 108px;
+            padding-top: 18px;
+            border-bottom: 1px solid {BORDER_COLOR};
+        }}
+        .l10-bar-col {{
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: flex-end;
+            height: 100%;
+            min-width: 0;
+            position: relative;
+            z-index: 2;
+        }}
+        .l10-bar-val {{
+            font-size: 0.62rem;
+            font-weight: 700;
+            color: {TEXT_PRIMARY};
+            margin-bottom: 2px;
+            line-height: 1;
+        }}
+        .l10-bar {{
+            width: 100%;
+            border-radius: 4px 4px 0 0;
+            min-height: 4px;
+        }}
+        .l10-line-dash {{
+            position: absolute;
+            left: 0;
+            right: 0;
+            border-top: 1.5px dashed {ACCENT_AMBER};
+            z-index: 3;
+            pointer-events: none;
+        }}
+        .l10-line-tag {{
+            position: absolute;
+            right: 2px;
+            top: -14px;
+            font-size: 0.60rem;
+            font-weight: 700;
+            color: {ACCENT_AMBER};
+            background: rgba(11, 15, 20, 0.85);
+            padding: 0 4px;
+            border-radius: 3px;
+        }}
+        .spark-wrap {{
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-top: 8px;
+            padding-top: 7px;
+            border-top: 1px solid {BORDER_COLOR};
+        }}
+        .trend-pill {{
+            font-size: 0.64rem;
+            font-weight: 800;
+            padding: 2px 7px;
+            border-radius: 999px;
+            white-space: nowrap;
+        }}
+        .dotbar-wrap {{
+            background: {BG_ELEVATED};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 10px;
+            padding: 8px 10px 10px 10px;
+            margin: 8px 0 10px 0;
+        }}
+        .dotbar-track {{
+            position: relative;
+            height: 28px;
+            margin: 6px 8px 4px 8px;
+        }}
+        .dotbar-rail {{
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: 13px;
+            height: 2px;
+            background: #2c3a4c;
+            border-radius: 2px;
+        }}
+        .dotbar-fair {{
+            position: absolute;
+            top: 1px;
+            bottom: 1px;
+            width: 2px;
+            background: {ACCENT_LIME};
+            transform: translateX(-50%);
+        }}
+        .dotbar-dot {{
+            position: absolute;
+            top: 9px;
+            width: 10px;
+            height: 10px;
+            border-radius: 999px;
+            transform: translateX(-50%);
+            border: 1.5px solid {BG_CARD};
+        }}
+        .dotbar-legend {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 4px;
+            font-size: 0.64rem;
+            color: {TEXT_MUTED};
+        }}
+        .dotbar-chip {{
+            background: {BG_CARD};
+            border: 1px solid {BORDER_COLOR};
+            border-radius: 6px;
+            padding: 1px 5px;
+            color: {TEXT_PRIMARY};
+        }}
 
         /* Feed badge pill */
         .feed-pill {{
@@ -1011,6 +1189,211 @@ def render_sim_range_chart_html(
         f'<div class="sim-bars">{"".join(bars_html)}</div>'
         f'<div class="sim-x"><span>{html.escape(x_left)}</span><span style="color:{ACCENT_AMBER};font-weight:700;">{html.escape(x_mid)}</span><span>{html.escape(x_right)}</span></div>'
         f'{dots_html}'
+        f'</div>'
+    )
+
+def _short_book_label(name: str) -> str:
+    low = str(name or "").strip().lower()
+    mapping = {
+        "pinnacle": "Pin",
+        "draftkings": "DK",
+        "fanduel": "FD",
+        "betmgm": "MGM",
+        "caesars": "CZR",
+        "williamhill_us": "CZR",
+        "espnbet": "ESPN",
+        "betrivers": "BR",
+        "fanatics": "FAN",
+        "kalshi": "Kal",
+        "sportsgameodds": "SGO",
+    }
+    for k, v in mapping.items():
+        if k in low:
+            return v
+    return str(name)[:4]
+
+
+def render_edge_meter_html(true_low: float, hurdle_p: float) -> str:
+    """Compact horizontal Edge Meter comparing Low-End True % against the vertical amber Hurdle % tick."""
+    lo_bound = max(0.0, min(hurdle_p, true_low) - 0.12)
+    hi_bound = min(1.0, max(hurdle_p, true_low) + 0.12)
+    span = max(0.10, hi_bound - lo_bound)
+    hurdle_x = max(2.0, min(98.0, ((hurdle_p - lo_bound) / span) * 100.0))
+    marker_x = max(2.0, min(98.0, ((true_low - lo_bound) / span) * 100.0))
+    diff_pp = (true_low - hurdle_p) * 100.0
+    beats = diff_pp >= 0.0
+    fill_left = min(hurdle_x, marker_x)
+    fill_w = max(1.0, abs(marker_x - hurdle_x))
+    fill_col = ACCENT_LIME if beats else ACCENT_RED
+    status_txt = (
+        f"Beats hurdle by {diff_pp:+.1f} pp"
+        if beats
+        else f"Short of hurdle by {abs(diff_pp):.1f} pp"
+    )
+    return (
+        f'<div class="edge-meter-wrap">'
+        f'<div class="edge-meter-head">'
+        f'<span>Low-End True: <strong style="color:{TEXT_PRIMARY};">{true_low*100:.1f}%</strong></span>'
+        f'<span style="color:{ACCENT_AMBER};">Hurdle: {hurdle_p*100:.1f}%</span>'
+        f'<span style="color:{fill_col};font-weight:700;">{html.escape(status_txt)}</span>'
+        f'</div>'
+        f'<div class="edge-track">'
+        f'<div class="edge-fill" style="left:{fill_left:.1f}%;width:{fill_w:.1f}%;background:{fill_col};opacity:0.45;"></div>'
+        f'<div class="edge-hurdle" style="left:{hurdle_x:.1f}%;"></div>'
+        f'<div class="edge-marker" style="left:{marker_x:.1f}%;background:{fill_col};"></div>'
+        f'</div>'
+        f'</div>'
+    )
+
+
+def render_l10_bars_and_sparkline_html(
+    l10_vals: List[float],
+    prop_line: float,
+    vol_vals: Optional[List[float]] = None,
+    vol_label: str = "Minutes",
+) -> str:
+    """Outlier-style Last 10 vertical bars + Propfinder-style glowing emerald SVG usage sparkline."""
+    if not l10_vals:
+        return ""
+    vals = [float(v) for v in l10_vals[:10]]
+    # Oldest -> newest left-to-right for natural chart reading
+    vals_chron = list(reversed(vals))
+    n = len(vals_chron)
+    if n == 0:
+        return ""
+
+    max_v = max(max(vals_chron), prop_line if prop_line > 0 else 1.0, 1.0)
+    scale_max = max_v * 1.15
+    hits = sum(1 for v in vals_chron if v > prop_line)
+    unders = sum(1 for v in vals_chron if v < prop_line)
+    avg_v = sum(vals_chron) / n
+
+    bars_html: List[str] = []
+    for v in vals_chron:
+        pct_h = max(4, int(round((max(0.0, v) / scale_max) * 84)))
+        col = ACCENT_LIME if v > prop_line else "#334155"
+        bars_html.append(
+            f'<div class="l10-bar-col">'
+            f'<div class="l10-bar-val">{v:g}</div>'
+            f'<div class="l10-bar" style="height:{pct_h}%;background:{col};"></div>'
+            f'</div>'
+        )
+
+    line_html = ""
+    if prop_line > 0:
+        line_bottom_pct = max(4.0, min(92.0, (prop_line / scale_max) * 84.0))
+        line_html = (
+            f'<div class="l10-line-dash" style="bottom:{line_bottom_pct:.1f}%;">'
+            f'<span class="l10-line-tag">Line {prop_line:g}</span>'
+            f'</div>'
+        )
+
+    # Sparkline series: real Minutes (NBA) if provided, else stat trend
+    spark_series = [float(x) for x in (vol_vals[:10] if vol_vals else vals)]
+    spark_chron = list(reversed(spark_series))
+    spark_html = ""
+    if len(spark_chron) >= 3:
+        s_min = min(spark_chron)
+        s_max = max(spark_chron)
+        s_span = max(0.5, s_max - s_min)
+        w, h = 150, 26
+        pts = []
+        for idx, sv in enumerate(spark_chron):
+            x = 4.0 + (idx / max(1, len(spark_chron) - 1)) * (w - 8.0)
+            y = (h - 4.0) - ((sv - s_min) / s_span) * (h - 8.0)
+            pts.append(f"{x:.1f},{y:.1f}")
+        last_pt = pts[-1].split(",")
+        poly = " ".join(pts)
+
+        # Recent 3-game avg vs earlier games avg
+        recent3 = spark_chron[-3:]
+        earlier = spark_chron[:-3] if len(spark_chron) > 3 else spark_chron
+        r3_avg = sum(recent3) / len(recent3)
+        ea_avg = sum(earlier) / len(earlier)
+        pct_chg = ((r3_avg - ea_avg) / max(0.5, abs(ea_avg))) * 100.0
+        if pct_chg >= 6.0:
+            trend_lbl, t_col, t_bg = "Rising", ACCENT_LIME, "rgba(16,185,129,0.16)"
+        elif pct_chg <= -6.0:
+            trend_lbl, t_col, t_bg = "Dipping", ACCENT_RED, "rgba(248,113,113,0.16)"
+        else:
+            trend_lbl, t_col, t_bg = "Steady", "#cbd5e1", "rgba(100,116,139,0.20)"
+
+        spark_html = (
+            f'<div class="spark-wrap">'
+            f'<div style="font-size:0.68rem;color:{TEXT_MUTED};white-space:nowrap;">'
+            f'{html.escape(vol_label)} trend<br><strong style="color:{TEXT_PRIMARY};">{r3_avg:.1f}</strong> <span style="font-size:0.62rem;">(L3)</span>'
+            f'</div>'
+            f'<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" style="overflow:visible;flex-shrink:0;">'
+            f'<polyline fill="none" stroke="{ACCENT_LIME}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="{poly}" />'
+            f'<circle cx="{last_pt[0]}" cy="{last_pt[1]}" r="3" fill="{ACCENT_LIME}" />'
+            f'</svg>'
+            f'<span class="trend-pill" style="color:{t_col};background:{t_bg};border:1px solid {t_col};">{trend_lbl}</span>'
+            f'</div>'
+        )
+
+    return (
+        f'<div class="l10-chart-wrap">'
+        f'<div class="l10-chart-head">'
+        f'<span>Last {n} Games (oldest → newest)</span>'
+        f'<span><strong style="color:{ACCENT_LIME};">{hits} Over</strong> / {unders} Under · Avg <strong style="color:{TEXT_PRIMARY};">{avg_v:.1f}</strong></span>'
+        f'</div>'
+        f'<div class="l10-bars-box">{line_html}{"".join(bars_html)}</div>'
+        f'{spark_html}'
+        f'</div>'
+    )
+
+
+def render_book_spread_dotbar_html(
+    sources: List[Dict[str, Any]],
+    fair_prob_over: float,
+    agreement: str = "High agreement",
+    kalshi_over_cents: Optional[float] = None,
+) -> str:
+    """PropsEdge-style horizontal probability dot-bar for real loaded books relative to vertical emerald Fair % line."""
+    pts: List[Tuple[str, float, str]] = []
+    for s in sources or []:
+        oc = s.get("over_chance")
+        if oc is None:
+            continue
+        lbl = _short_book_label(s.get("source", ""))
+        col = "#38bdf8" if "pin" in lbl.lower() else "#cbd5e1"
+        pts.append((lbl, float(oc) * 100.0, col))
+    if kalshi_over_cents is not None and 1 <= float(kalshi_over_cents) <= 99:
+        pts.append(("Kal", float(kalshi_over_cents), ACCENT_AMBER))
+
+    if not pts:
+        return ""
+    fair_pct = float(fair_prob_over) * 100.0
+    all_p = [p[1] for p in pts] + [fair_pct]
+    lo_p = max(1.0, min(all_p) - 4.0)
+    hi_p = min(99.0, max(all_p) + 4.0)
+    span = max(8.0, hi_p - lo_p)
+
+    fair_x = max(2.0, min(98.0, ((fair_pct - lo_p) / span) * 100.0))
+    dots_html: List[str] = []
+    chips_html: List[str] = []
+    for lbl, pv, col in pts:
+        dx = max(2.0, min(98.0, ((pv - lo_p) / span) * 100.0))
+        tip = f"{lbl}: {pv:.1f}% Over"
+        dots_html.append(f'<div class="dotbar-dot" style="left:{dx:.1f}%;background:{col};" title="{html.escape(tip)}"></div>')
+        chips_html.append(f'<span class="dotbar-chip"><span style="color:{col};">●</span> {html.escape(lbl)} {pv:.1f}%</span>')
+
+    ag_col = ACCENT_LIME if agreement == "High agreement" else (ACCENT_AMBER if "Wide gap" in agreement else "#cbd5e1")
+    return (
+        f'<div class="dotbar-wrap">'
+        f'<div style="display:flex;justify-content:space-between;font-size:0.70rem;color:{TEXT_MUTED};">'
+        f'<span>Book Over % spread vs. <strong style="color:{ACCENT_LIME};">Fair {fair_pct:.1f}%</strong></span>'
+        f'<span style="color:{ag_col};font-weight:700;">{html.escape(agreement)}</span>'
+        f'</div>'
+        f'<div class="dotbar-track">'
+        f'<div class="dotbar-rail"></div>'
+        f'<div class="dotbar-fair" style="left:{fair_x:.1f}%;"></div>'
+        f'{"".join(dots_html)}'
+        f'</div>'
+        f'<div style="display:flex;justify-content:space-between;font-size:0.62rem;color:{TEXT_MUTED};">'
+        f'<span>{lo_p:.0f}%</span><span>{hi_p:.0f}%</span>'
+        f'</div>'
+        f'<div class="dotbar-legend">{"".join(chips_html)}</div>'
         f'</div>'
     )
 
@@ -2167,6 +2550,7 @@ def fetch_espn_nba_gamelog(athlete_id: str, stat_label: str) -> Tuple[Optional[D
             "l10_mean": _mean(s10_vals),
             "l10_sd": _sd(s10_vals),
             "l10_vals": [float(v) for v in s10_vals],
+            "l10_min_vals": [float(v) for v in min10_vals],
             "szn_mean": _mean(szn_vals),
             "l10_min": _mean(min10_vals),
             "szn_min": _mean(minszn_vals),
@@ -2262,6 +2646,7 @@ def fetch_nba_last10_avg(
                                 "l10_mean": float(s10.mean()),
                                 "l10_sd": float(s10.std()) if len(s10) > 1 else 0.0,
                                 "l10_vals": [float(v) for v in s10.tolist()],
+                                "l10_min_vals": [float(v) for v in last10["MIN_NUM"].tolist()],
                                 "szn_mean": float(szn.mean()),
                                 "l10_min": float(last10["MIN_NUM"].mean()),
                                 "szn_min": float(df["MIN_NUM"].mean()),
@@ -3366,6 +3751,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
                     "anchor_tier": c["anchor_tier"],
                     "spread_pp": float(c.get("spread_pp", 0.0)),
                     "agreement": c.get("agreement", "High agreement"),
+                    "sources": c.get("sources", []),
                     "auto_load_logs": True,
                 }
                 st.session_state["prefill_pick"] = dict(pick_payload)
@@ -3397,7 +3783,22 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
                 )
             app_html.append("</tbody></table>")
 
-            # Sources comparison table
+            # Sources comparison table + PropsEdge-style Book-Price Spread Dot Bar
+            kalshi_ov_c = None
+            for _r in c.get("app_rows", []):
+                if _r.get("app") == "Kalshi" and _r.get("side") == "Over" and str(_r.get("price", "")).endswith("¢"):
+                    try:
+                        kalshi_ov_c = float(str(_r["price"]).replace("¢", ""))
+                    except Exception:
+                        kalshi_ov_c = None
+            dotbar_html = render_book_spread_dotbar_html(
+                c.get("sources", []),
+                float(c.get("true_over", 0.5)),
+                c.get("agreement", "High agreement"),
+                kalshi_over_cents=kalshi_ov_c,
+            )
+            if dotbar_html:
+                app_html.append(dotbar_html)
             ag_cls = "agree-high" if c["agreement"] == "High agreement" else "agree-split"
             app_html.append(
                 f'<div class="detail-title"><span>Sources</span><span class="{ag_cls}">{html.escape(c["agreement"])}</span></div>'
@@ -3731,6 +4132,23 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             sharp_prob_over = float(prefill["true_over"])
             sharp_source_used = prefill.get("anchor_tier", "Board match")
             st.success(f"Preserved Board fair chances — **Over: {sharp_prob_over*100:.1f}%** · **Under: {(1.0 - sharp_prob_over)*100:.1f}%** ({sharp_source_used})")
+        if (
+            sharp_prob_over is not None
+            and prefill
+            and prefill.get("player") == player_name
+            and prefill.get("stat_label") == stat_label
+            and prefill.get("sources")
+        ):
+            _k_ov = float(prefill["kalshi_cents"]) if (platform == "Kalshi" and side == "Over" and prefill.get("kalshi_cents")) else None
+            st.markdown(
+                render_book_spread_dotbar_html(
+                    prefill.get("sources", []),
+                    float(sharp_prob_over),
+                    prefill.get("agreement", "High agreement"),
+                    kalshi_over_cents=_k_ov,
+                ),
+                unsafe_allow_html=True,
+            )
         else:
             st.info("Enter both **Over Odds** and **Under Odds** (non-zero) to calculate the sharp fair price.")
 
@@ -3814,6 +4232,16 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                     f"L10 min: **{loaded_logs['l10_min']:.1f}** · "
                     f"Season min: **{loaded_logs['szn_min']:.1f}**"
                 )
+                if loaded_logs.get("l10_vals"):
+                    st.markdown(
+                        render_l10_bars_and_sparkline_html(
+                            loaded_logs["l10_vals"],
+                            float(prop_line),
+                            vol_vals=loaded_logs.get("l10_min_vals"),
+                            vol_label="Minutes",
+                        ),
+                        unsafe_allow_html=True,
+                    )
             elif loaded_msg:
                 st.warning(f"{loaded_msg} — enter numbers manually below.")
             else:
@@ -3865,6 +4293,16 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                     f"{loaded_msg} — L10 avg: **{loaded_logs['l10_mean']:.1f}** · "
                     f"Season avg: **{loaded_logs['szn_mean']:.1f}**"
                 )
+                if loaded_logs.get("l10_vals"):
+                    st.markdown(
+                        render_l10_bars_and_sparkline_html(
+                            loaded_logs["l10_vals"],
+                            float(prop_line),
+                            vol_vals=loaded_logs.get("l10_vals"),
+                            vol_label=stat_label,
+                        ),
+                        unsafe_allow_html=True,
+                    )
             elif loaded_msg:
                 st.info(f"{loaded_msg} — you can still enter numbers manually in Step 4.")
             st.text_input("Role notes (snaps / routes / targets / red zone)", key=f"s2_nfl_notes_{active_key}")
@@ -4133,6 +4571,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             <div class="mini-cell"><div class="mini-label">$ EV</div><div class="mini-val" style="color:{ACCENT_LIME if ev_dollars > 0 else TEXT_PRIMARY};">{f"${ev_dollars:+.2f}" if ev_dollars != 0 else "$0.00"}</div></div>
             <div class="mini-cell"><div class="mini-label">Anchor</div><div class="mini-val" style="font-size:0.82rem;">{html.escape(confidence)}</div></div>
           </div>
+          {render_edge_meter_html(true_low, hurdle_p) if true_low is not None else ""}
         </div>
         """,
         unsafe_allow_html=True,
