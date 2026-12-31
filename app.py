@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 2.9
+NFL & NBA Player Prop Analyst — Version 3.0
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -47,13 +47,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v2.9",
+    page_title="Prop Analyst — v3.0",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "2.9"
+APP_VERSION = "3.0"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -140,7 +140,7 @@ NFL_VOLATILITY: Dict[str, Dict[str, Any]] = {
     "Rush Yds (Committee <60 ypg)": {"mult": 0.63, "skewed": True, "note": "Right-skewed, wide boom/bust"},
     "Rec Yds": {"mult": 0.64, "skewed": True, "note": "Right-skewed (big catches pull average up)"},
     "Receptions": {"mult": 0.45, "skewed": False, "note": "Moderate low-count volatility"},
-    "TDs": {"mult": 0.90, "skewed": True, "note": "Very volatile low-count stat"},
+    "TDs": {"mult": 0.90, "skewed": True, "note": "Very volatile low-count stat · Starting default (not backtested yet)"},
 }
 
 # Team abbreviation lookup (common NBA & NFL full names -> abbr)
@@ -233,21 +233,23 @@ CORRELATION_TEMPLATES: Dict[str, Dict[str, str]] = {
     },
 }
 
-# Platform baseline break-even probabilities
+# Platform baseline break-even probabilities (exact audited math)
 PLATFORM_HURDLES = {
     "Kalshi": 0.50,        # overridden by contract ask price + fee
-    "PrizePicks": 0.5434,  # 5-Pick Flex implied per-leg hurdle
-    "Underdog": 0.5495,    # standard multiplier implied per-leg hurdle
+    "PrizePicks": 0.5425,  # 5-Pick Flex (10x/2x/0.4x) multi-tier break-even
+    "Underdog": 0.5493,    # 5-Pick Standard (20x) Power break-even
 }
 
 PAYOUT_PRESETS: Dict[str, Optional[float]] = {
-    "Default (PP 54.34% · UD 54.95%)": None,
-    "PP 5-Pick Flex (54.34%)": 0.5434,
-    "PP 6-Pick Flex (54.21%)": 0.5421,
-    "PP 3-Pick Power (57.74%)": 0.5774,
-    "PP 2-Pick Power (57.74%)": 0.5774,
-    "UD Standard (54.95%)": 0.5495,
-    "Custom %": -1.0,
+    "Default (PP 5-Flex 54.25% · UD 5-Std 54.93%)": None,
+    "PP 6-Pick Flex · 25x/2x/0.4x (54.21%)": 0.5421,
+    "PP 5-Pick Flex · 10x/2x/0.4x (54.25%)": 0.5425,
+    "PP 6-Pick Power · 37.5x (54.66%)": 0.5466,
+    "PP 5-Pick Power / UD Std · 20x (54.93%)": 0.5493,
+    "PP 3-Pick Power 6x / 4-Flex 6x/1.5x (55.03%)": 0.5503,
+    "PP 4-Pick Power · 10x (56.23%)": 0.5623,
+    "PP 2-Pick Power 3x / 3-Flex 3x/1x (57.74%)": 0.5774,
+    "Custom % (confirm real multiplier)": -1.0,
 }
 
 VOLATILE_STATS = {"Threes", "Blocks", "Steals", "TDs"}
@@ -1061,9 +1063,11 @@ def run_prop_simulation(
     seed_int = int(hashlib.md5(seed_raw.encode("utf-8")).hexdigest()[:8], 16)
     rng = np.random.default_rng(seed_int)
 
-    low_count_stats = {"Threes", "Blocks", "Steals", "TDs", "Receptions"}
-    use_discrete = (stat_label in low_count_stats) or (stat_label in ("Assists", "Rebounds") and m <= 7.0)
-    use_lognormal = (not use_discrete) and (is_skewed or stat_label in ("Rush Yds", "Rec Yds"))
+    # Explicit v3.0 stat-specific distribution mapping
+    discrete_stats = {"Threes", "Blocks", "Steals", "TDs", "Receptions", "Rebounds", "Assists"}
+    normal_explicit = {"Points", "Pass Yds", "Pass Att", "Carries", "PRA"}
+    use_discrete = (stat_label in discrete_stats) and not (stat_label in ("Rebounds", "Assists") and m > 12.0)
+    use_lognormal = (not use_discrete) and (stat_label not in normal_explicit) and (is_skewed or stat_label in ("Rush Yds", "Rec Yds"))
 
     if use_discrete:
         var = s * s
@@ -1450,6 +1454,27 @@ def calc_ev_pct(true_prob: Optional[float], breakeven_prob: Optional[float]) -> 
 
 def norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def exp_decay_mean(vals: List[float], decay: float = 0.88) -> float:
+    """Single clean exponential decay average (newest first in `vals`, zero double-counting)."""
+    if not vals:
+        return 0.0
+    weights = [decay ** i for i in range(len(vals))]
+    return sum(float(v) * w for v, w in zip(vals, weights)) / max(1e-9, sum(weights))
+
+
+def spread_scaled_blowout_cut(spread_abs: float) -> Tuple[float, float]:
+    """Return (estimated blowout probability, expected minutes cut) scaled smoothly from pre-game spread.
+
+    Avoids flat -3 min step jumps; reminder shown in UI not to double-count sharp lines.
+    """
+    s = max(0.0, float(spread_abs))
+    # Smooth logistic blowout probability (~5% at pick'em, ~18% at 7.5, ~34% at 12, ~50% at 15.5)
+    p_blowout = 1.0 / (1.0 + math.exp(-(s - 15.5) / 4.2))
+    # Expected minutes cut assuming ~6 min star benching when a blowout happens
+    min_cut = round(p_blowout * 6.0, 2)
+    return p_blowout, min_cut
 
 
 def lognormal_params(mean: float, sd: float) -> Tuple[float, float]:
@@ -2963,14 +2988,14 @@ def build_board_props(
         # Under rows
         if k_under_c is not None:
             _add_app_row("Kalshi", "Under", f"{int(round(k_under_c))}¢", kalshi_breakeven(k_under_c), true_under, True)
-        _add_app_row("Underdog", "Under", "Std (−122 eq)" if not has_ud else "Live", PLATFORM_HURDLES["Underdog"], true_under, has_ud)
-        _add_app_row("PrizePicks", "Under", "5-Flex (−119 eq)" if not has_pp else "Live", PLATFORM_HURDLES["PrizePicks"], true_under, has_pp)
+        _add_app_row("Underdog", "Under", "5-Std (54.93%)" if not has_ud else "Live", PLATFORM_HURDLES["Underdog"], true_under, has_ud)
+        _add_app_row("PrizePicks", "Under", "5-Flex (54.25%)" if not has_pp else "Live", PLATFORM_HURDLES["PrizePicks"], true_under, has_pp)
 
         # Over rows
         if k_over_c is not None:
             _add_app_row("Kalshi", "Over", f"{int(round(k_over_c))}¢", kalshi_breakeven(k_over_c), true_over, True)
-        _add_app_row("Underdog", "Over", "Std (−122 eq)" if not has_ud else "Live", PLATFORM_HURDLES["Underdog"], true_over, has_ud)
-        _add_app_row("PrizePicks", "Over", "5-Flex (−119 eq)" if not has_pp else "Live", PLATFORM_HURDLES["PrizePicks"], true_over, has_pp)
+        _add_app_row("Underdog", "Over", "5-Std (54.93%)" if not has_ud else "Live", PLATFORM_HURDLES["Underdog"], true_over, has_ud)
+        _add_app_row("PrizePicks", "Over", "5-Flex (54.25%)" if not has_pp else "Live", PLATFORM_HURDLES["PrizePicks"], true_over, has_pp)
 
         # Also include best sportsbook reference odds on the card headline if no Kalshi match
         side_rows = [r for r in app_rows if r["side"] == best_side]
@@ -3180,12 +3205,12 @@ def _build_sgo_backup_cards(
 
         if k_under_c is not None:
             _add_r("Kalshi", "Under", f"{int(round(k_under_c))}¢", kalshi_breakeven(k_under_c), true_under, True)
-        _add_r("Underdog", "Under", "Live" if has_ud else "Std (−122 eq)", PLATFORM_HURDLES["Underdog"], true_under, has_ud)
-        _add_r("PrizePicks", "Under", "Live" if has_pp else "5-Flex (−119 eq)", PLATFORM_HURDLES["PrizePicks"], true_under, has_pp)
+        _add_r("Underdog", "Under", "Live" if has_ud else "5-Std (54.93%)", PLATFORM_HURDLES["Underdog"], true_under, has_ud)
+        _add_r("PrizePicks", "Under", "Live" if has_pp else "5-Flex (54.25%)", PLATFORM_HURDLES["PrizePicks"], true_under, has_pp)
         if k_over_c is not None:
             _add_r("Kalshi", "Over", f"{int(round(k_over_c))}¢", kalshi_breakeven(k_over_c), true_over, True)
-        _add_r("Underdog", "Over", "Live" if has_ud else "Std (−122 eq)", PLATFORM_HURDLES["Underdog"], true_over, has_ud)
-        _add_r("PrizePicks", "Over", "Live" if has_pp else "5-Flex (−119 eq)", PLATFORM_HURDLES["PrizePicks"], true_over, has_pp)
+        _add_r("Underdog", "Over", "Live" if has_ud else "5-Std (54.93%)", PLATFORM_HURDLES["Underdog"], true_over, has_ud)
+        _add_r("PrizePicks", "Over", "Live" if has_pp else "5-Flex (54.25%)", PLATFORM_HURDLES["PrizePicks"], true_over, has_pp)
 
         side_rows = [r for r in app_rows if r["side"] == best_side]
         best_app_row = max(side_rows, key=lambda r: r["ev"]) if side_rows else None
@@ -3562,7 +3587,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
             "Custom hurdle % (PrizePicks / Underdog)",
             min_value=40.0,
             max_value=75.0,
-            value=54.34,
+            value=54.25,
             step=0.1,
             key="board_custom_hurdle_pct",
         ) / 100.0
@@ -3576,7 +3601,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
 
     # Filter by platform (+ live payout/multiplier override recalculation)
     filtered: List[Dict[str, Any]] = []
-    short_preset = payout_choice.split(" (")[0] if payout_choice != "Default (PP 54.34% · UD 54.95%)" else ""
+    short_preset = payout_choice.split(" (")[0] if payout_choice != "Default (PP 5-Flex 54.25% · UD 5-Std 54.93%)" else ""
     for orig_c in cards:
         c = dict(orig_c)
         if custom_override_p is not None and not str(c.get("anchor_tier", "")).startswith("Tier 3"):
@@ -3827,7 +3852,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
             "- **True %** removes the sportsbook fee (vig) from two-way Over/Under odds using the Power method. "
             "When Pinnacle has the exact line, we trust it first; otherwise we average available books.\n"
             "- **Needs %** is the win rate you need to break even after fees "
-            "(Kalshi adds its `0.07 × p × (1 − p)` fee; PrizePicks 5-Pick Flex is ~54.34%; Underdog standard is ~54.95%).\n"
+            "(Kalshi taker fee is `0.07 × C × P × (1 − P)`, often rounded up to the next cent on 1-contract retail orders; resting maker fees are `0` or `0.0175 × C × P × (1 − P)` on listed series. PrizePicks 5-Pick Flex uses multi-tier payout math = **54.25%**; Underdog 5-Pick Std = **54.93%**; Power = `1/payout^(1/n)`).\n"
             "- **EV %** shows your expected return on each dollar risked: positive (`+EV`) means the true chance beats the price."
         )
 
@@ -4014,33 +4039,40 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             k_def = int(prefill["kalshi_cents"]) if (prefill and prefill.get("kalshi_cents")) else 52
             kalshi_cents = st.number_input("Ask (¢)", min_value=1, max_value=99, value=k_def, step=1, key=f"slip_kcents_{active_key}")
             hurdle_p = kalshi_breakeven(kalshi_cents)
-            platform_price_txt = f"{kalshi_cents}¢ (incl. fee)"
+            raw_fee_c = kalshi_taker_fee(kalshi_cents / 100.0) * 100.0
+            rnd_fee_c = math.ceil(raw_fee_c)
+            platform_price_txt = f"{kalshi_cents}¢ (+{raw_fee_c:.2f}¢ taker fee)"
+            st.caption(f"Kalshi fee: **{raw_fee_c:.2f}¢** taker (rounds to **{rnd_fee_c}¢** on 1-contract whole-cent displays). Resting maker fee: **0¢** or **{0.0175*(kalshi_cents/100.0)*(1-kalshi_cents/100.0)*100:.2f}¢** on listed series.")
         elif platform == "PrizePicks":
             pp_opts = {
-                "5-Pick Flex (54.34%)": 0.5434,
-                "6-Pick Flex (54.21%)": 0.5421,
-                "3-Pick Power (57.74%)": 0.5774,
-                "2-Pick Power (57.74%)": 0.5774,
+                "6-Pick Flex 25x/2x/0.4x (54.21%)": 0.5421,
+                "5-Pick Flex 10x/2x/0.4x (54.25%)": 0.5425,
+                "6-Pick Power 37.5x (54.66%)": 0.5466,
+                "5-Pick Power 20x (54.93%)": 0.5493,
+                "3-Pick Power 6x / 4-Flex (55.03%)": 0.5503,
+                "4-Pick Power 10x (56.23%)": 0.5623,
+                "2-Pick Power 3x / 3-Flex (57.74%)": 0.5774,
                 "Custom %": -1.0,
             }
             pp_mode = st.selectbox("Payout type", list(pp_opts.keys()), key=f"slip_ppmode_{active_key}")
             if pp_opts[pp_mode] > 0:
                 hurdle_p = pp_opts[pp_mode]
             else:
-                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.34, 0.1, key=f"slip_ppcust_{active_key}") / 100.0
+                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.25, 0.1, key=f"slip_ppcust_{active_key}") / 100.0
             platform_price_txt = f"{hurdle_p*100:.2f}%"
         else:
             ud_opts = {
-                "Standard (54.95%)": 0.5495,
-                "3-Pick Power (57.74%)": 0.5774,
-                "2-Pick Power (57.74%)": 0.5774,
+                "5-Pick Standard 20x (54.93%)": 0.5493,
+                "3-Pick Power 6x (55.03%)": 0.5503,
+                "4-Pick Power 10x (56.23%)": 0.5623,
+                "2-Pick Power 3x (57.74%)": 0.5774,
                 "Custom %": -1.0,
             }
             ud_mode = st.selectbox("Payout type", list(ud_opts.keys()), key=f"slip_udmode_{active_key}")
             if ud_opts[ud_mode] > 0:
                 hurdle_p = ud_opts[ud_mode]
             else:
-                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.95, 0.1, key=f"slip_udcust_{active_key}") / 100.0
+                hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.93, 0.1, key=f"slip_udcust_{active_key}") / 100.0
             platform_price_txt = f"{hurdle_p*100:.2f}%"
 
     # -------------------------------------------------------------------------
@@ -4201,7 +4233,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
 
     with st.expander("Step 2 · Role, Opportunity & Circles Off Projection (25% weight)", expanded=False):
         if sport == "NBA":
-            st.caption("Floor check: ≥24 MPG. Excludes injury-shortened exits (<8 min). Avoid relying on Last 5 alone or extreme raw hit rates (18/20 ≈ 86% next game, 20/20 ≈ 92%).")
+            st.caption("Floor check: ≥24 MPG. Excludes injury-shortened exits (<8 min). Always anchor to no-vig sharp odds first — treat hot/cold streaks as small nudges only, never stand-alone hit-rate claims.")
             if player_name and st.button("Pull free NBA last-10 & season logs", key=f"pull_nba_{player_stat_key}"):
                 aw_tm = sel_game["away"] if sel_game else ""
                 hm_tm = sel_game["home"] if sel_game else ""
@@ -4256,17 +4288,22 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             with co1:
                 min_l10 = st.number_input("Minutes (Last 10 avg)", 0.0, 48.0, def_m10, 0.5, key=f"co_m10_{player_stat_key}")
                 min_szn = st.number_input("Minutes (Season avg)", 0.0, 48.0, def_mszn, 0.5, key=f"co_mszn_{player_stat_key}")
-                min_ctx = st.selectbox("Game minute adjustment", ["Normal (0 min)", "Tight game (+2 min)", "20+ pt blowout risk (−3 min)"], key=f"co_ctx_{active_key}")
+                min_ctx = st.selectbox("Game minute adjustment", ["Auto (spread-scaled blowout)", "Normal (0 min)", "Tight game (+2 min)"], key=f"co_ctx_{active_key}")
             with co2:
                 scorer_out = st.checkbox("Leading scorer out 5+ games (+1.7 min / +11% shots/min / +2.3 pts hint)", key=f"co_out_{active_key}")
                 vol_l10 = st.number_input("2PA+3PA per min (L10)", 0.0, 2.0, def_v10, 0.02, key=f"co_v10_{player_stat_key}")
                 vol_szn = st.number_input("2PA+3PA per min (Season)", 0.0, 2.0, def_vszn, 0.02, key=f"co_vszn_{player_stat_key}")
 
-            adj_min = 0.75 * min_l10 + 0.25 * min_szn
+            # Single clean recency method (smooth exponential decay when L10 logs loaded, no double-counting)
+            _l10_m = loaded_logs.get("l10_min_vals") if isinstance(loaded_logs, dict) else None
+            adj_min = exp_decay_mean(_l10_m, 0.88) if _l10_m else min_l10
             if "Tight" in min_ctx:
                 adj_min += 2.0
-            elif "blowout" in min_ctx:
-                adj_min -= 3.0
+            elif "Auto" in min_ctx:
+                _sp_cur = abs(float(st.session_state.get(f"spread_{active_key}", 0.0) or 0.0))
+                if _sp_cur > 0.0:
+                    _pb, _cut = spread_scaled_blowout_cut(_sp_cur)
+                    adj_min = max(0.0, adj_min - _cut)
             if scorer_out:
                 adj_min += 1.7
             blend_vol = 0.50 * vol_l10 + 0.50 * vol_szn
@@ -4343,12 +4380,20 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             else:
                 st.caption("Live stadium weather: **Missing** (enter Home team above to pull wind/dome status).")
             st.text_input("Defense vs position / O-line notes", key=f"s3_nfl_def_{active_key}")
-            if total_val > 0.0 and abs(spread_val) >= 11.5:
-                st.warning("Blowout risk flag: spread is 11.5+ points.")
+            if total_val > 0.0 and abs(spread_val) >= 3.0:
+                _p_bl, _m_cut = spread_scaled_blowout_cut(abs(spread_val))
+                if abs(spread_val) >= 11.5:
+                    st.warning(f"Spread-scaled blowout risk: ~**{_p_bl*100:.0f}%** chance → ~**−{_m_cut:.1f} min** expected cut (don't double-count what sharp lines already price in).")
+                else:
+                    st.caption(f"Spread-scaled blowout estimate: ~**{_p_bl*100:.0f}%** chance → ~**−{_m_cut:.1f} min** expected cut (sharp lines already price much of this in).")
         else:
             b2b = st.checkbox("Back-to-back game (0 days rest)", key=f"b2b_{active_key}")
-            if total_val > 0.0 and abs(spread_val) >= 11.5:
-                st.warning("Blowout risk flag: spread is 11.5+ points.")
+            if total_val > 0.0 and abs(spread_val) >= 3.0:
+                _p_bl, _m_cut = spread_scaled_blowout_cut(abs(spread_val))
+                if abs(spread_val) >= 11.5:
+                    st.warning(f"Spread-scaled blowout risk: ~**{_p_bl*100:.0f}%** chance → ~**−{_m_cut:.1f} min** expected cut (don't double-count what sharp lines already price in).")
+                else:
+                    st.caption(f"Spread-scaled blowout estimate: ~**{_p_bl*100:.0f}%** chance → ~**−{_m_cut:.1f} min** expected cut (sharp lines already price much of this in).")
             if b2b:
                 st.caption("Fatigue flag: back-to-back (0 days rest).")
 
@@ -4361,15 +4406,23 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     proj_is_real = False
     uncertainty_driver = "Volume-driven"
     with st.expander("Step 4 · Distribution Sanity Check & Alternate-Line Ladder", expanded=False):
-        default_mean = (
-            round(0.5 * float(loaded_logs["l10_mean"]) + 0.5 * float(loaded_logs["szn_mean"]), 2)
-            if loaded_logs
-            else 0.0
+        recency_mode = st.radio(
+            "Recency weighting (one method only — zero double-counting)",
+            ["Exponential decay (0.88)", "50/50 Last 10 + Season"],
+            horizontal=True,
+            key=f"s4_rec_{active_key}",
         )
-        if not loaded_logs:
-            st.caption("Leave Mean at **0.00** (or pull player logs in Step 2) to skip Market Sanity Check, or enter your own projection below.")
+        if loaded_logs:
+            _l10_v = loaded_logs.get("l10_vals") or []
+            if recency_mode.startswith("Exponential") and _l10_v:
+                default_mean = round(exp_decay_mean(_l10_v, 0.88), 2)
+                st.caption(f"Mean pre-filled from {loaded_logs.get('source', 'logs')} using smooth **0.88 exponential decay** (single recency method).")
+            else:
+                default_mean = round(0.5 * float(loaded_logs["l10_mean"]) + 0.5 * float(loaded_logs["szn_mean"]), 2)
+                st.caption(f"Mean pre-filled from {loaded_logs.get('source', 'logs')} using **50/50 Last 10 + Season** (single recency method).")
         else:
-            st.caption(f"Mean pre-filled from {loaded_logs.get('source', 'logs')} (50/50 L10 + Season blend).")
+            default_mean = 0.0
+            st.caption("Leave Mean at **0.00** (or pull player logs in Step 2) to skip Market Sanity Check, or enter your own projection below.")
 
         d1, d2 = st.columns(2)
         with d1:
@@ -4387,7 +4440,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                 mult = NFL_VOLATILITY[vol_preset]["mult"]
                 is_skewed = NFL_VOLATILITY[vol_preset]["skewed"]
                 proj_sd = max(0.5, proj_mean * mult) if proj_mean > 0 else 1.0
-                st.caption(f"Auto spread: **±{proj_sd:.1f}** ({NFL_VOLATILITY[vol_preset]['note']})")
+                st.caption(f"Auto spread: **±{proj_sd:.1f}** ({mult:.2f}× · Starting default, not backtested yet · {NFL_VOLATILITY[vol_preset]['note']})")
             else:
                 is_skewed = False
                 if loaded_logs and float(loaded_logs.get("l10_sd", 0.0)) > 0:
