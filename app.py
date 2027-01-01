@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 3.1.1
+NFL & NBA Player Prop Analyst — Version 3.2
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -47,13 +47,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v3.1.1",
+    page_title="Prop Analyst — v3.2",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "3.1.1"
+APP_VERSION = "3.2"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -258,6 +258,37 @@ VOLATILE_STATS = {"Threes", "Blocks", "Steals", "TDs"}
 def is_volatile_half_line(stat_label: str, line: float) -> bool:
     """Flag low-count 0.5 lines (Threes, Blocks, Steals, TDs, or any 0.5 line) as volatile."""
     return line <= 0.55 or (stat_label in VOLATILE_STATS and line <= 0.55)
+
+
+def is_steep_price_volatile(stat_label: str, line: float, hurdle_p: float) -> bool:
+    """Flag 75%+ break-even hurdle on volatile discrete stats (one spike wipes out 3-4 wins)."""
+    if hurdle_p < 0.75:
+        return False
+    return is_volatile_half_line(stat_label, line) or (stat_label in VOLATILE_STATS)
+
+
+def compute_role_tier(sport: str, stat_label: str, loaded_logs: Optional[Dict[str, Any]]) -> Tuple[str, str]:
+    """Compute player Role Tier from REAL loaded minutes/usage floor (never guesses when logs missing)."""
+    if not isinstance(loaded_logs, dict):
+        return "", ""
+    if sport == "NBA":
+        mpg = float(loaded_logs.get("l10_min") or loaded_logs.get("szn_min") or 0.0)
+        if mpg <= 0.0:
+            return "", ""
+        if mpg >= 28.0:
+            return "Core", f"{mpg:.1f} MPG — Core/Lead can lose late minutes in blowouts."
+        if mpg >= 18.0:
+            return "Rotation", f"{mpg:.1f} MPG — Rotation minutes can swing modestly by game script."
+        return "Bench", f"{mpg:.1f} MPG — Bench/Role can gain garbage-time minutes in blowouts."
+    # NFL volume-floor tiers (QB >=25 att, RB >=12 car, WR/TE >=5 rec)
+    l10_m = float(loaded_logs.get("l10_mean") or 0.0)
+    if stat_label == "Pass Att":
+        return ("Lead", "Lead QB volume (≥25 att) — watch late blowout kneel-downs.") if l10_m >= 25.0 else ("Role", "Lower-volume/split QB role — game script drives spikes.")
+    if stat_label == "Carries":
+        return ("Lead", "Lead RB volume (≥12 car) — benefits from leads, can lose late blowout reps.") if l10_m >= 12.0 else ("Role", "Committee/Role RB — can gain garbage-time touches.")
+    if stat_label == "Receptions":
+        return ("Lead", "Lead target role (≥5 rec) — can dip late if team leads big.") if l10_m >= 5.0 else ("Role", "Role receiver — trailing scripts boost late targets.")
+    return "", ""
 
 
 # =============================================================================
@@ -940,6 +971,8 @@ color: {ACCENT_RED};
 background: rgba(248, 113, 113, 0.12);
 border: 1px solid rgba(248, 113, 113, 0.50);
 }}
+.steep-badge {{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:6px;font-size:0.64rem;font-weight:700;color:{ACCENT_AMBER};background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.55);vertical-align:middle;}}
+.role-badge {{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;font-size:0.64rem;font-weight:700;color:#cbd5e1;background:rgba(100,116,139,0.22);border:1px solid rgba(148,163,184,0.35);vertical-align:middle;}}
 /* Feed badge pill */
 .feed-pill {{
 display: inline-block;
@@ -3795,11 +3828,13 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
         with row_l:
             vol_b = '<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(c['stat_label'], float(c['line'])) else ''
             gap_b = '<span class="gap-badge">Wide gap — double-check news</span>' if float(c.get('spread_pp', 0.0)) > 5.5 else ''
+            _best_h = (kalshi_breakeven(float(c['kalshi_cents'])) if (c.get('best_app') == 'Kalshi' and c.get('kalshi_cents')) else PLATFORM_HURDLES.get(c.get('best_app', ''), 0.54))
+            steep_b = '<span class="steep-badge">Steep price (75%+ hurdle)</span>' if is_steep_price_volatile(c['stat_label'], float(c['line']), _best_h) else ''
             card_html = (
                 f'<div class="prop-card">'
                 f'<div class="prop-left">'
                 f'<div class="prop-player">{html.escape(c["player"])}</div>'
-                f'<div class="prop-line">{html.escape(headline_txt)}{vol_b}{gap_b}</div>'
+                f'<div class="prop-line">{html.escape(headline_txt)}{vol_b}{gap_b}{steep_b}</div>'
                 f'{kalshi_pills_html}'
                 f'<div class="prop-meta">{html.escape(meta_txt)}</div>'
                 f'</div>'
@@ -4137,6 +4172,27 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                 hurdle_p = st.number_input("Custom %", 40.0, 75.0, 54.93, 0.1, key=f"slip_udcust_{active_key}") / 100.0
             platform_price_txt = f"{hurdle_p*100:.2f}%"
 
+    # 1-Tap Goblin/Demon Multiplier Override (computes 1 / multiplier directly)
+    _gm_c1, _gm_c2 = st.columns([1.4, 2.8], vertical_alignment="center")
+    with _gm_c1:
+        line_mult_override = st.number_input(
+            "Line Multiplier (Goblin/Demon override, optional)",
+            min_value=0.0,
+            max_value=50.0,
+            value=0.0,
+            step=0.01,
+            format="%.2f",
+            key=f"slip_lmult_{active_key}",
+            help="Leave 0.00 to use your preset. Enter real multiplier (e.g., 1.52, 1.69, 2.33) to set Hurdle = 1 / multiplier.",
+        )
+    with _gm_c2:
+        if line_mult_override and line_mult_override > 1.0:
+            hurdle_p = min(0.99, 1.0 / float(line_mult_override))
+            platform_price_txt = f"{line_mult_override:.2f}× override ({hurdle_p*100:.2f}%)"
+            st.caption(f"Live override active: **{line_mult_override:.2f}×** → break-even hurdle **{hurdle_p*100:.2f}%** (1 ÷ {line_mult_override:.2f}).")
+        else:
+            st.caption("Leave at **0.00** to use the preset hurdle above, or type a real Goblin/Demon multiplier (e.g., `1.52`, `1.69`, `2.33`).")
+
     # -------------------------------------------------------------------------
     # STEP 1 — SHARP ODDS & LINE MOVEMENT (Manual entry always available!)
     # -------------------------------------------------------------------------
@@ -4441,6 +4497,33 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                 )
             else:
                 st.caption("Live stadium weather: **Missing** (enter Home team above to pull wind/dome status).")
+            _ol_col, _df_col = st.columns(2)
+            with _ol_col:
+                ol_out = st.selectbox(
+                    "O-Line Out:",
+                    ["None", "Tackle (LT/RT)", "Center (C)", "Guard (LG/RG)", "2+ Starters"],
+                    key=f"s3_ol_out_{active_key}",
+                )
+            with _df_col:
+                def_funnel = st.selectbox(
+                    "Defense Funnel:",
+                    [
+                        "Neutral",
+                        "Pass funnel (strong run D / soft pass D)",
+                        "Run funnel (strong pass D / soft run D)",
+                    ],
+                    key=f"s3_funnel_{active_key}",
+                )
+            _ol_notes = {
+                "Tackle (LT/RT)": "Faster edge pressure: Pass Yds & deep shots lean slightly Under; quick checkdowns & mobile QB scrambles lean slightly Over. Don't double-count what sharp books already priced in.",
+                "Center (C)": "Blitz & protection-call disruption: Pass Yds & TD efficiency lean slightly Under. Don't double-count what sharp books already priced in.",
+                "Guard (LG/RG)": "Smallest QB impact; interior push & RB rushing are affected more. Don't double-count what sharp books already priced in.",
+                "2+ Starters": "Quick-game / max-protect script: TE & RB routes can dip and explosive plays shrink. Don't double-count what sharp books already priced in.",
+            }
+            if ol_out in _ol_notes:
+                st.caption(f"**O-Line ({ol_out}):** {_ol_notes[ol_out]}")
+            if def_funnel != "Neutral":
+                st.caption(f"**{def_funnel}:** Check per-play efficiency (YPA, YPC, pressure rate, EPA/play) instead of raw total yards allowed — keep adjustments modest (±1% to ±5%).")
             st.text_input("Defense vs position / O-line notes", key=f"s3_nfl_def_{active_key}")
             if total_val > 0.0 and abs(spread_val) >= 3.0:
                 _p_bl, _m_cut = spread_scaled_blowout_cut(abs(spread_val))
@@ -4674,6 +4757,34 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
         else f"{side} {prop_line:g} {stat_label}"
     )
     _h_vol = '<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(stat_label, float(prop_line)) else ''
+    _h_steep = '<span class="steep-badge">Steep price (75%+ hurdle)</span>' if is_steep_price_volatile(stat_label, float(prop_line), hurdle_p) else ''
+    _role_lbl, _role_note = compute_role_tier(sport, stat_label, loaded_logs)
+    _h_role = f'<span class="role-badge">{html.escape(_role_lbl)}</span>' if _role_lbl else ''
+
+    # Daily Cap & Duplicate-Leg Guard (checks today's logged bets + Results checks across all apps)
+    _today_iso = dt.date.today().isoformat()
+    _today_risked = 0.0
+    _dup_hits: List[str] = []
+    _pnorm_cur = normalize_name(player_name or "")
+    _ldf = st.session_state.get("log_df")
+    if isinstance(_ldf, pd.DataFrame) and not _ldf.empty:
+        for _, _lrow in _ldf.iterrows():
+            if str(_lrow.get("Date", "")).strip() == _today_iso:
+                try:
+                    _today_risked += float(_lrow.get("Stake $") or 0.0)
+                except Exception:
+                    pass
+                if _pnorm_cur and normalize_name(str(_lrow.get("Player", ""))) == _pnorm_cur and str(_lrow.get("Stat", "")).strip().lower() == stat_label.lower():
+                    _dup_hits.append(f"Log ({_lrow.get('Platform', 'app')})")
+    for _rchk in st.session_state.get("results_picks", []):
+        if _pnorm_cur and normalize_name(str(_rchk.get("Player", ""))) == _pnorm_cur and str(_rchk.get("Stat", "")).strip().lower() == stat_label.lower():
+            _dup_hits.append(f"Results ({_rchk.get('Platform', 'app')})")
+    _dcap = float(st.session_state.get("daily_cap", 2.50))
+    if _dcap > 0 and _today_risked >= _dcap * 0.80:
+        _cap_status = "exceeded" if _today_risked > _dcap else "at/approaching"
+        st.warning(f"Daily cap {_cap_status}: **${_today_risked:.2f}** risked today vs. **${_dcap:.2f}** cap.")
+    if _dup_hits:
+        st.warning(f"Duplicate leg warning: **{player_name} {stat_label}** is already in {', '.join(sorted(set(_dup_hits)))} today.")
     _h_true = f"{true_low*100:.1f}–{true_high*100:.1f}%" if true_low is not None else "Missing"
     _h_edge = f"{edge_pct:+.1f}%" if edge_pct is not None else "—"
     _h_edge_c = ACCENT_LIME if (edge_pct or -1) > 0 else TEXT_PRIMARY
@@ -4685,8 +4796,8 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
         f'<div class="hero-card">'
         f'<div class="hero-top">'
         f'<div>'
-        f'<div style="font-size:1.05rem;font-weight:800;color:{TEXT_PRIMARY};">{html.escape(player_name or "Select player")}</div>'
-        f'<div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(_h_line_lbl)} · {html.escape(platform)} {html.escape(platform_price_txt)}{_h_vol}</div>'
+        f'<div style="font-size:1.05rem;font-weight:800;color:{TEXT_PRIMARY};">{html.escape(player_name or "Select player")}{_h_role}</div>'
+        f'<div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(_h_line_lbl)} · {html.escape(platform)} {html.escape(platform_price_txt)}{_h_vol}{_h_steep}</div>'
         f'</div>'
         f'<div class="hero-badge {badge_cls}">{html.escape(verdict)}</div>'
         f'</div>'
@@ -4703,8 +4814,38 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     )
     st.markdown(hero_html, unsafe_allow_html=True)
 
+    if _role_note:
+        st.caption(f"Role tier (**{_role_lbl}**): {_role_note}")
+    if is_steep_price_volatile(stat_label, float(prop_line), hurdle_p):
+        st.warning("Steep price (75%+ hurdle) on a volatile stat — one spike wipes out 3–4 wins.")
     if is_volatile_half_line(stat_label, float(prop_line)):
         st.warning("Volatile 0.5 line — double-check the exact multiplier inside PrizePicks or Underdog before betting.")
+
+    # 1-Tap Copy Pre-Game Snapshot
+    _warn_list: List[str] = []
+    if is_steep_price_volatile(stat_label, float(prop_line), hurdle_p):
+        _warn_list.append("Steep 75%+")
+    if is_volatile_half_line(stat_label, float(prop_line)):
+        _warn_list.append("Volatile 0.5")
+    if _dup_hits:
+        _warn_list.append("Duplicate")
+    if prefill and float(prefill.get("spread_pp", 0.0)) > 5.5:
+        _warn_list.append(f"Wide gap {float(prefill['spread_pp']):.1f}pp")
+    _snap_role = f" [{_role_lbl}]" if _role_lbl else ""
+    _snap_line = format_kalshi_contract(side, float(prop_line), stat_label) if platform == "Kalshi" else f"{side} {prop_line:g} {stat_label}"
+    _snap_fair = f"{(sharp_prob_over if side == 'Over' else (1.0 - sharp_prob_over))*100:.1f}% ({sharp_source_used})" if sharp_prob_over is not None else "Missing"
+    _snap_warns = ", ".join(_warn_list) if _warn_list else "None"
+    _snap_game = sel_game["pill"].split(" · ")[0] if sel_game else sel_matchup_label
+    _snap_txt = (
+        f"{_today_iso} | {_snap_game} | {player_name or 'Player'}{_snap_role} | {_snap_line} | "
+        f"{platform} {hurdle_p*100:.2f}% | Fair {_snap_fair} | True {_h_true} | "
+        f"{_h_edge} -> {verdict} | {_snap_warns}"
+    )
+    if st.button("Copy Pre-Game Snapshot", use_container_width=True, key=f"btn_snap_{active_key}"):
+        st.session_state[f"show_snap_{active_key}"] = True
+    if st.session_state.get(f"show_snap_{active_key}"):
+        st.caption("Tap the copy icon on the right to save for CLV & multiplier backtesting:")
+        st.code(_snap_txt, language=None)
     risk_text = st.text_input("Biggest risk (1 short sentence)", value="", placeholder="e.g., Blowout could cap 4th-quarter minutes.", key=f"slip_risk_{active_key}")
 
     act1, act2 = st.columns(2)
