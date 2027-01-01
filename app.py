@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 3.0
+NFL & NBA Player Prop Analyst — Version 3.1
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -47,13 +47,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v3.0",
+    page_title="Prop Analyst — v3.1",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -925,6 +925,32 @@ def inject_css() -> None:
             padding: 1px 5px;
             color: {TEXT_PRIMARY};
         }}
+        .k-chip-row {{
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin-top: 5px;
+        }}
+        .k-chip-yes {{
+            display: inline-block;
+            padding: 2px 9px;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 800;
+            color: {ACCENT_LIME};
+            background: rgba(16, 185, 129, 0.12);
+            border: 1px solid rgba(16, 185, 129, 0.55);
+        }}
+        .k-chip-no {{
+            display: inline-block;
+            padding: 2px 9px;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 800;
+            color: {ACCENT_RED};
+            background: rgba(248, 113, 113, 0.12);
+            border: 1px solid rgba(248, 113, 113, 0.50);
+        }}
 
         /* Feed badge pill */
         .feed-pill {{
@@ -1444,6 +1470,28 @@ def kalshi_breakeven(cents: float) -> float:
     p = max(0.01, min(0.99, cents / 100.0))
     return min(0.995, p + kalshi_taker_fee(p))
 
+
+def kalshi_threshold_int(line: float) -> int:
+    """Convert sportsbook half-point line (e.g. 1.5, 34.5) or whole number (2.0) to exact Kalshi integer N.
+
+    Over 0.5 -> 1+, Over 1.5 -> 2+, Over 34.5 -> 35+, 2.0 -> 2+ (never 1.5+ or 2.0+).
+    """
+    val = float(line)
+    if abs((val % 1.0) - 0.5) < 0.05:
+        return int(math.ceil(val))
+    return int(round(val))
+
+
+def format_kalshi_line_plus(line: float) -> str:
+    """Return clean whole-number Kalshi threshold string like '35+', '2+', '1+'."""
+    return f"{kalshi_threshold_int(line)}+"
+
+
+def format_kalshi_contract(side: str, line: float, stat_label: str = "") -> str:
+    """Format side + threshold in Kalshi native style: 'Yes · 35+ Points' or 'No · 2+ Assists'."""
+    yn = "Yes" if str(side).strip().lower() in ("over", "yes") else "No"
+    plus = format_kalshi_line_plus(line)
+    return f"{yn} · {plus} {stat_label}".strip()
 
 def calc_ev_pct(true_prob: Optional[float], breakeven_prob: Optional[float]) -> Optional[float]:
     """Expected return % on stake: (true_prob / breakeven_prob - 1) * 100."""
@@ -3735,6 +3783,37 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
         ev_str = f"{ev_val:+.1f}% EV"
         ev_style = "prop-ev-pos" if ev_val > 0 else "prop-ev-neg"
         line_clean = f"{c['line']:.1f}".rstrip("0").rstrip(".") if c["line"] == int(c["line"]) else f"{c['line']:.1f}"
+        is_kalshi_view = (sel_plat == "Kalshi")
+        k_plus_str = format_kalshi_line_plus(float(c["line"]))
+        if is_kalshi_view:
+            headline_txt = format_kalshi_contract(c["side"], float(c["line"]), c["stat_label"])
+            k_yes_p = None
+            k_no_p = None
+            for _r in c.get("app_rows", []):
+                if _r.get("app") == "Kalshi":
+                    _pt = str(_r.get("price", ""))
+                    if _pt.endswith("¢"):
+                        try:
+                            _pv = int(round(float(_pt.replace("¢", ""))))
+                            if _r.get("side") == "Over":
+                                k_yes_p = _pv
+                            elif _r.get("side") == "Under":
+                                k_no_p = _pv
+                        except Exception:
+                            pass
+            k_yes_lbl = f"Yes · {k_plus_str} ({k_yes_p}%)" if k_yes_p is not None else f"Yes · {k_plus_str} (--)"
+            k_no_lbl = f"No · {k_plus_str} ({k_no_p}%)" if k_no_p is not None else f"No · {k_plus_str} (--)"
+            kalshi_pills_html = (
+                f'<div class="k-chip-row">'
+                f'<span class="k-chip-yes">{html.escape(k_yes_lbl)}</span>'
+                f'<span class="k-chip-no">{html.escape(k_no_lbl)}</span>'
+                f'</div>'
+            )
+            meta_txt = f"{c['game_short']} · eq. Over/Under {line_clean} {c['stat_label']}"
+        else:
+            headline_txt = f"{c['side']} {line_clean} {c['stat_label']}"
+            kalshi_pills_html = ""
+            meta_txt = f"{c['game_short']} · {c['best_app_tag']}"
 
         row_l, row_r = st.columns([5.6, 0.95], vertical_alignment="center")
         with row_l:
@@ -3743,8 +3822,9 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
                 <div class="prop-card">
                   <div class="prop-left">
                     <div class="prop-player">{html.escape(c['player'])}</div>
-                    <div class="prop-line">{html.escape(c['side'])} {html.escape(line_clean)} {html.escape(c['stat_label'])}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(c['stat_label'], float(c['line'])) else ''}{'<span class="gap-badge">Wide gap — double-check news</span>' if float(c.get('spread_pp', 0.0)) > 5.5 else ''}</div>
-                    <div class="prop-meta">{html.escape(c['game_short'])} · {html.escape(c['best_app_tag'])}</div>
+                    <div class="prop-line">{html.escape(headline_txt)}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(c['stat_label'], float(c['line'])) else ''}{'<span class="gap-badge">Wide gap — double-check news</span>' if float(c.get('spread_pp', 0.0)) > 5.5 else ''}</div>
+                    {kalshi_pills_html}
+                    <div class="prop-meta">{html.escape(meta_txt)}</div>
                   </div>
                   <div class="prop-right">
                     <div class="prop-prob">{c['true_prob']*100:.1f}%</div>
@@ -3791,15 +3871,21 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
             if float(c.get("spread_pp", 0.0)) > 5.5:
                 st.warning(f"Wide gap — double-check news ({c['spread_pp']:.1f} pp spread between books). Check injuries and starting lineups before betting.")
             # App prices table
+            hdr_line_note = f"{k_plus_str} (eq. O/U {line_clean})" if is_kalshi_view else line_clean
             app_html = [
-                f'<div class="detail-title"><span>App prices at {html.escape(line_clean)}</span></div>',
+                f'<div class="detail-title"><span>App prices at {html.escape(hdr_line_note)}</span></div>',
                 '<table class="prophq-tbl"><thead><tr><th>App</th><th class="num">Price</th><th class="num">Needs</th><th class="num">True</th><th class="num">EV</th></tr></thead><tbody>',
             ]
             for r in c["app_rows"]:
                 ev_cls_td = "ev-pos" if r["ev"] > 0 else "ev-neg"
+                disp_app_lbl = (
+                    f"Kalshi {format_kalshi_contract(r['side'], float(c['line']))}"
+                    if r.get("app") == "Kalshi"
+                    else r["label"]
+                )
                 app_html.append(
                     f"<tr>"
-                    f"<td>{html.escape(r['label'])}</td>"
+                    f"<td>{html.escape(disp_app_lbl)}</td>"
                     f'<td class="num">{html.escape(str(r["price"]))}</td>'
                     f'<td class="num">{r["needs"]*100:.1f}%</td>'
                     f'<td class="num">{r["true"]*100:.1f}%</td>'
@@ -4612,7 +4698,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
           <div class="hero-top">
             <div>
               <div style="font-size:1.05rem;font-weight:800;color:{TEXT_PRIMARY};">{html.escape(player_name or 'Select player')}</div>
-              <div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(side)} {prop_line:g} {html.escape(stat_label)} · {html.escape(platform)} {html.escape(platform_price_txt)}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(stat_label, float(prop_line)) else ''}</div>
+              <div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(format_kalshi_contract(side, float(prop_line), stat_label) + f" (eq. {side} {prop_line:g})" if platform == "Kalshi" else f"{side} {prop_line:g} {stat_label}")} · {html.escape(platform)} {html.escape(platform_price_txt)}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(stat_label, float(prop_line)) else ''}</div>
             </div>
             <div class="hero-badge {badge_cls}">{html.escape(verdict)}</div>
           </div>
@@ -4642,8 +4728,8 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                 "Matchup": sel_matchup_label,
                 "Player": player_name or "Unknown",
                 "Stat": stat_label,
-                "Side": side,
-                "Line": prop_line,
+                "Side": ("Yes" if side == "Over" else "No") if platform == "Kalshi" else side,
+                "Line": format_kalshi_line_plus(float(prop_line)) if platform == "Kalshi" else prop_line,
                 "Platform": platform,
                 "Platform Implied %": f"{hurdle_p*100:.2f}%",
                 "hurdle_p": hurdle_p,
