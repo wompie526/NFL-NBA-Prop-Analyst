@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 3.1
+NFL & NBA Player Prop Analyst — Version 3.1.1
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -47,13 +47,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v3.1",
+    page_title="Prop Analyst — v3.1.1",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "3.1"
+APP_VERSION = "3.1.1"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -266,741 +266,726 @@ def is_volatile_half_line(stat_label: str, line: float) -> bool:
 
 def inject_css() -> None:
     st.markdown(
-        f"""
-        <style>
-        /* App background & mobile spacing */
-        .stApp {{
-            background-color: {BG_MAIN};
-            color: {TEXT_PRIMARY};
-            font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
-        }}
-        .block-container {{
-            padding-top: 0.75rem !important;
-            padding-bottom: 3rem !important;
-            padding-left: 0.85rem !important;
-            padding-right: 0.85rem !important;
-            max-width: 820px !important;
-            margin: 0 auto !important;
-        }}
-        #MainMenu, footer, header {{
-            visibility: hidden;
-            height: 0;
-        }}
-
-        /* Typography */
-        h1, h2, h3, h4 {{
-            color: {TEXT_PRIMARY} !important;
-            letter-spacing: -0.02em;
-        }}
-        p, label, span, div {{
-            color: inherit;
-        }}
-        .brand-title {{
-            font-size: 1.55rem;
-            font-weight: 800;
-            letter-spacing: -0.03em;
-            color: {TEXT_PRIMARY};
-            margin: 0;
-            line-height: 1.1;
-        }}
-        .brand-sub {{
-            font-size: 0.72rem;
-            color: {TEXT_MUTED};
-            margin-left: 0.4rem;
-            font-weight: 500;
-        }}
-
-        /* Segmented toggle buttons (NFL | NBA & Nav tabs) */
-        div[data-testid="stRadio"] > div {{
-            gap: 0.25rem !important;
-        }}
-        .stButton > button {{
-            border-radius: 10px !important;
-            border: 1px solid {BORDER_COLOR} !important;
-            background-color: {BG_CARD} !important;
-            color: {TEXT_PRIMARY} !important;
-            font-weight: 600 !important;
-            font-size: 0.84rem !important;
-            padding: 0.4rem 0.75rem !important;
-            transition: all 0.15s ease !important;
-            white-space: nowrap !important;
-        }}
-        .stButton > button:hover {{
-            border-color: {ACCENT_LIME} !important;
-            color: {ACCENT_LIME} !important;
-        }}
-        .stButton > button[kind="primary"] {{
-            background-color: {ACCENT_LIME} !important;
-            color: #052e22 !important;
-            border-color: {ACCENT_LIME} !important;
-            font-weight: 800 !important;
-        }}
-        .stButton > button[kind="primary"]:hover {{
-            background-color: #34d399 !important;
-            color: #052e22 !important;
-            border-color: #34d399 !important;
-        }}
-
-        /* Freshness banner */
-        .fresh-banner {{
-            background: linear-gradient(90deg, rgba(217, 119, 6, 0.16), rgba(217, 119, 6, 0.08));
-            border: 1px solid rgba(245, 158, 11, 0.42);
-            border-left: 3px solid {ACCENT_AMBER};
-            border-radius: 10px;
-            padding: 0.55rem 0.8rem;
-            font-size: 0.8rem;
-            line-height: 1.3;
-            color: #fcd34d;
-            font-weight: 600;
-        }}
-        .fresh-banner-ok {{
-            background: rgba(16, 185, 129, 0.10);
-            border: 1px solid rgba(16, 185, 129, 0.35);
-            border-left: 3px solid {ACCENT_LIME};
-            border-radius: 10px;
-            padding: 0.55rem 0.8rem;
-            font-size: 0.8rem;
-            line-height: 1.3;
-            color: #6ee7b7;
-            font-weight: 600;
-        }}
-
-        /* PropHQ stacked horizontal scrollable pill bars */
-        div[data-testid="stPills"] > div {{
-            display: flex !important;
-            flex-wrap: nowrap !important;
-            overflow-x: auto !important;
-            gap: 0.4rem !important;
-            padding: 0.12rem 0 0.28rem 0 !important;
-            scrollbar-width: none !important;
-            -webkit-overflow-scrolling: touch !important;
-        }}
-        div[data-testid="stPills"] > div::-webkit-scrollbar {{
-            display: none !important;
-        }}
-        div[data-testid="stPills"] button {{
-            flex: 0 0 auto !important;
-            white-space: nowrap !important;
-            border-radius: 999px !important;
-            background-color: #131922 !important;
-            border: 1px solid {BORDER_COLOR} !important;
-            color: #cbd5e1 !important;
-            font-size: 0.8rem !important;
-            font-weight: 600 !important;
-            padding: 0.3rem 0.78rem !important;
-            min-height: 32px !important;
-        }}
-        :root {{
-            --primary-color: #10b981 !important;
-        }}
-        div[data-testid="stPills"] button[aria-pressed="true"],
-        div[data-testid="stPills"] button[kind="pillsActive"],
-        div[data-testid="stPills"] button[data-testid*="pillsActive"],
-        div[data-testid="stButtonGroup"] button[aria-pressed="true"],
-        div[data-testid="stButtonGroup"] button[kind="pillsActive"],
-        div[data-testid="stButtonGroup"] button[data-testid*="pillsActive"],
-        div[data-testid="stButtonGroup"] button[kind="segmented_controlActive"],
-        div[data-testid="stButtonGroup"] button[data-testid*="segmented_controlActive"],
-        div[data-testid="stSegmentedControl"] button[aria-pressed="true"],
-        div[data-testid="stSegmentedControl"] button[kind="segmented_controlActive"],
-        button[data-testid="stBaseButton-pillsActive"],
-        button[data-testid="stBaseButton-segmented_controlActive"],
-        button[data-baseweb="tag"][aria-checked="true"] {{
-            background-color: rgba(16, 185, 129, 0.14) !important;
-            border: 1.5px solid #10b981 !important;
-            border-color: #10b981 !important;
-            color: #34d399 !important;
-            box-shadow: none !important;
-            outline: none !important;
-            font-weight: 700 !important;
-        }}
-        div[data-testid="stPills"] button[aria-pressed="true"] *,
-        div[data-testid="stPills"] button[kind="pillsActive"] *,
-        div[data-testid="stButtonGroup"] button[aria-pressed="true"] *,
-        div[data-testid="stButtonGroup"] button[kind="pillsActive"] *,
-        div[data-testid="stButtonGroup"] button[kind="segmented_controlActive"] *,
-        div[data-testid="stSegmentedControl"] button[aria-pressed="true"] * {{
-            color: #34d399 !important;
-        }}
-        div[data-testid="stPills"] button:hover,
-        div[data-testid="stButtonGroup"] button:hover,
-        div[data-testid="stSegmentedControl"] button:hover {{
-            border-color: #10b981 !important;
-            color: #f1f5f9 !important;
-        }}
-
-        /* Top nav tab strip */
-        .nav-active button {{
-            border: none !important;
-            border-bottom: 2.5px solid {ACCENT_LIME} !important;
-            border-radius: 0 !important;
-            background: transparent !important;
-            color: {TEXT_PRIMARY} !important;
-            font-weight: 800 !important;
-            padding: 0.35rem 0.4rem !important;
-        }}
-        .nav-inactive button {{
-            border: none !important;
-            border-bottom: 2.5px solid transparent !important;
-            border-radius: 0 !important;
-            background: transparent !important;
-            color: {TEXT_MUTED} !important;
-            font-weight: 600 !important;
-            padding: 0.35rem 0.4rem !important;
-        }}
-        .nav-inactive button:hover {{
-            color: {TEXT_PRIMARY} !important;
-            border-color: transparent !important;
-        }}
-
-        /* Compact Prop Cards */
-        .prop-card {{
-            background-color: {BG_CARD};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 12px;
-            padding: 0.7rem 0.85rem;
-            margin-bottom: 0.18rem;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 0.75rem;
-        }}
-        .prop-left {{
-            min-width: 0;
-            flex: 1 1 auto;
-        }}
-        .prop-player {{
-            font-size: 0.96rem;
-            font-weight: 700;
-            color: {TEXT_PRIMARY};
-            line-height: 1.25;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }}
-        .prop-line {{
-            font-size: 0.8rem;
-            color: #cbd5e1;
-            font-weight: 500;
-            margin-top: 1px;
-        }}
-        .prop-meta {{
-            font-size: 0.73rem;
-            color: {TEXT_MUTED};
-            margin-top: 2px;
-        }}
-        .prop-right {{
-            text-align: right;
-            flex: 0 0 auto;
-        }}
-        .prop-prob {{
-            font-size: 1.15rem;
-            font-weight: 800;
-            color: {TEXT_PRIMARY};
-            line-height: 1.15;
-            font-variant-numeric: tabular-nums;
-        }}
-        .prop-ev-pos {{
-            font-size: 0.74rem;
-            font-weight: 700;
-            color: {ACCENT_LIME};
-            font-variant-numeric: tabular-nums;
-        }}
-        .prop-ev-neg {{
-            font-size: 0.74rem;
-            font-weight: 600;
-            color: {ACCENT_RED};
-            font-variant-numeric: tabular-nums;
-        }}
-
-        /* Count line */
-        .count-line {{
-            font-size: 0.8rem;
-            color: {TEXT_MUTED};
-            font-weight: 600;
-            margin: 0.35rem 0 0.5rem 0;
-        }}
-        .count-line span.pos {{
-            color: {ACCENT_LIME};
-            font-weight: 700;
-        }}
-
-        /* Detail drawer tables inside prop cards */
-        .detail-title {{
-            font-size: 0.78rem;
-            font-weight: 700;
-            color: {TEXT_MUTED};
-            margin: 0.45rem 0 0.3rem 0;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }}
-        .agree-high {{
-            color: {ACCENT_LIME};
-            font-size: 0.72rem;
-            font-weight: 700;
-        }}
-        .agree-split {{
-            color: {ACCENT_AMBER};
-            font-size: 0.72rem;
-            font-weight: 700;
-        }}
-        table.prophq-tbl {{
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 0.77rem;
-            margin-bottom: 0.45rem;
-            font-variant-numeric: tabular-nums;
-        }}
-        table.prophq-tbl th {{
-            text-align: left;
-            color: {TEXT_MUTED};
-            font-weight: 600;
-            padding: 0.3rem 0.35rem;
-            border-bottom: 1px solid {BORDER_COLOR};
-        }}
-        table.prophq-tbl th.num, table.prophq-tbl td.num {{
-            text-align: right;
-        }}
-        table.prophq-tbl td {{
-            padding: 0.35rem 0.35rem;
-            border-bottom: 1px solid rgba(36, 47, 61, 0.65);
-            color: #e2e8f0;
-        }}
-        table.prophq-tbl td.ev-pos {{
-            color: {ACCENT_LIME};
-            font-weight: 700;
-            text-align: right;
-        }}
-        table.prophq-tbl td.ev-neg {{
-            color: {ACCENT_RED};
-            text-align: right;
-        }}
-
-        /* Hero verdict card on Slip */
-        .hero-card {{
-            background-color: {BG_CARD};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 14px;
-            padding: 0.95rem 1.05rem;
-            margin: 0.5rem 0 0.75rem 0;
-        }}
-        .hero-top {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 0.5rem;
-            margin-bottom: 0.75rem;
-        }}
-        .hero-badge {{
-            font-size: 0.85rem;
-            font-weight: 800;
-            padding: 0.25rem 0.75rem;
-            border-radius: 999px;
-            letter-spacing: 0.02em;
-            text-transform: uppercase;
-        }}
-        .badge-play {{
-            background: rgba(16, 185, 129, 0.16);
-            color: {ACCENT_LIME};
-            border: 1px solid {ACCENT_LIME};
-        }}
-        .badge-pass {{
-            background: rgba(100, 116, 139, 0.18);
-            color: #cbd5e1;
-            border: 1px solid {ACCENT_SLATE};
-        }}
-        .badge-flip {{
-            background: rgba(245, 158, 11, 0.16);
-            color: #fbbf24;
-            border: 1px solid {ACCENT_AMBER};
-        }}
-        .badge-missing {{
-            background: rgba(245, 158, 11, 0.12);
-            color: #fcd34d;
-            border: 1px dashed {ACCENT_AMBER};
-        }}
-        .mini-grid {{
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 0.5rem;
-        }}
-        .mini-cell {{
-            background: {BG_ELEVATED};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 10px;
-            padding: 0.45rem 0.6rem;
-        }}
-        .mini-label {{
-            font-size: 0.68rem;
-            color: {TEXT_MUTED};
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.03em;
-        }}
-        .mini-val {{
-            font-size: 0.96rem;
-            font-weight: 800;
-            color: {TEXT_PRIMARY};
-            margin-top: 1px;
-            font-variant-numeric: tabular-nums;
-        }}
-
-        /* Volatile 0.5 line caution badge */
-        .vol-badge {{
-            display: inline-block;
-            font-size: 0.67rem;
-            font-weight: 700;
-            padding: 0.1rem 0.45rem;
-            margin-left: 0.35rem;
-            border-radius: 999px;
-            background: rgba(245, 158, 11, 0.14);
-            border: 1px solid rgba(245, 158, 11, 0.55);
-            color: #fbbf24;
-            vertical-align: middle;
-        }}
-        .gap-badge {{
-            display: inline-block;
-            margin-left: 6px;
-            padding: 1px 6px;
-            border-radius: 6px;
-            font-size: 0.64rem;
-            font-weight: 700;
-            color: {ACCENT_AMBER};
-            background: rgba(245, 158, 11, 0.14);
-            border: 1px solid rgba(245, 158, 11, 0.45);
-            vertical-align: middle;
-        }}
-        .sim-wrap {{
-            background: {BG_ELEVATED};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 10px;
-            padding: 10px 12px 8px 12px;
-            margin: 8px 0 10px 0;
-        }}
-        .sim-bars {{
-            display: flex;
-            align-items: flex-end;
-            gap: 4px;
-            height: 92px;
-            padding-top: 8px;
-            border-bottom: 1px solid {BORDER_COLOR};
-        }}
-        .sim-bin {{
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: flex-end;
-            height: 100%;
-            min-width: 0;
-        }}
-        .sim-bar {{
-            width: 100%;
-            border-radius: 4px 4px 0 0;
-            min-height: 2px;
-        }}
-        .sim-bar-over {{ background: {ACCENT_LIME}; }}
-        .sim-bar-under {{ background: #475569; }}
-        .sim-bar-line {{
-            outline: 1.5px solid {ACCENT_AMBER};
-            outline-offset: -1px;
-        }}
-        .sim-x {{
-            display: flex;
-            justify-content: space-between;
-            font-size: 0.66rem;
-            color: {TEXT_MUTED};
-            margin-top: 4px;
-        }}
-        .l10-dots {{
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-top: 8px;
-            align-items: center;
-        }}
-        .l10-dot {{
-            display: inline-block;
-            padding: 2px 6px;
-            border-radius: 999px;
-            font-size: 0.66rem;
-            font-weight: 700;
-            line-height: 1.2;
-        }}
-        .l10-over {{
-            background: rgba(16, 185, 129, 0.16);
-            border: 1px solid rgba(16, 185, 129, 0.55);
-            color: {ACCENT_LIME};
-        }}
-        .l10-under {{
-            background: rgba(100, 116, 139, 0.18);
-            border: 1px solid rgba(100, 116, 139, 0.45);
-            color: #cbd5e1;
-        }}
-        .disc-note {{
-            font-size: 0.74rem;
-            color: {TEXT_MUTED};
-            background: {BG_CARD};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 8px;
-            padding: 7px 10px;
-            margin: 6px 0 8px 0;
-        }}
-        .edge-meter-wrap {{
-            margin-top: 10px;
-            padding-top: 8px;
-            border-top: 1px solid {BORDER_COLOR};
-        }}
-        .edge-meter-head {{
-            display: flex;
-            justify-content: space-between;
-            font-size: 0.70rem;
-            color: {TEXT_MUTED};
-            margin-bottom: 4px;
-        }}
-        .edge-track {{
-            position: relative;
-            height: 10px;
-            border-radius: 999px;
-            background: #1e293b;
-            border: 1px solid {BORDER_COLOR};
-            overflow: visible;
-        }}
-        .edge-fill {{
-            position: absolute;
-            top: 0;
-            bottom: 0;
-            border-radius: 999px;
-        }}
-        .edge-hurdle {{
-            position: absolute;
-            top: -3px;
-            bottom: -3px;
-            width: 2.5px;
-            background: {ACCENT_AMBER};
-            border-radius: 2px;
-        }}
-        .edge-marker {{
-            position: absolute;
-            top: -3px;
-            width: 14px;
-            height: 14px;
-            border-radius: 999px;
-            transform: translateX(-50%);
-            border: 2px solid {BG_CARD};
-        }}
-        .l10-chart-wrap {{
-            background: {BG_ELEVATED};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 10px;
-            padding: 10px 10px 8px 10px;
-            margin: 8px 0 8px 0;
-        }}
-        .l10-chart-head {{
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            font-size: 0.72rem;
-            color: {TEXT_MUTED};
-            margin-bottom: 6px;
-        }}
-        .l10-bars-box {{
-            position: relative;
-            display: flex;
-            align-items: flex-end;
-            gap: 5px;
-            height: 108px;
-            padding-top: 18px;
-            border-bottom: 1px solid {BORDER_COLOR};
-        }}
-        .l10-bar-col {{
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: flex-end;
-            height: 100%;
-            min-width: 0;
-            position: relative;
-            z-index: 2;
-        }}
-        .l10-bar-val {{
-            font-size: 0.62rem;
-            font-weight: 700;
-            color: {TEXT_PRIMARY};
-            margin-bottom: 2px;
-            line-height: 1;
-        }}
-        .l10-bar {{
-            width: 100%;
-            border-radius: 4px 4px 0 0;
-            min-height: 4px;
-        }}
-        .l10-line-dash {{
-            position: absolute;
-            left: 0;
-            right: 0;
-            border-top: 1.5px dashed {ACCENT_AMBER};
-            z-index: 3;
-            pointer-events: none;
-        }}
-        .l10-line-tag {{
-            position: absolute;
-            right: 2px;
-            top: -14px;
-            font-size: 0.60rem;
-            font-weight: 700;
-            color: {ACCENT_AMBER};
-            background: rgba(11, 15, 20, 0.85);
-            padding: 0 4px;
-            border-radius: 3px;
-        }}
-        .spark-wrap {{
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 10px;
-            margin-top: 8px;
-            padding-top: 7px;
-            border-top: 1px solid {BORDER_COLOR};
-        }}
-        .trend-pill {{
-            font-size: 0.64rem;
-            font-weight: 800;
-            padding: 2px 7px;
-            border-radius: 999px;
-            white-space: nowrap;
-        }}
-        .dotbar-wrap {{
-            background: {BG_ELEVATED};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 10px;
-            padding: 8px 10px 10px 10px;
-            margin: 8px 0 10px 0;
-        }}
-        .dotbar-track {{
-            position: relative;
-            height: 28px;
-            margin: 6px 8px 4px 8px;
-        }}
-        .dotbar-rail {{
-            position: absolute;
-            left: 0;
-            right: 0;
-            top: 13px;
-            height: 2px;
-            background: #2c3a4c;
-            border-radius: 2px;
-        }}
-        .dotbar-fair {{
-            position: absolute;
-            top: 1px;
-            bottom: 1px;
-            width: 2px;
-            background: {ACCENT_LIME};
-            transform: translateX(-50%);
-        }}
-        .dotbar-dot {{
-            position: absolute;
-            top: 9px;
-            width: 10px;
-            height: 10px;
-            border-radius: 999px;
-            transform: translateX(-50%);
-            border: 1.5px solid {BG_CARD};
-        }}
-        .dotbar-legend {{
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-top: 4px;
-            font-size: 0.64rem;
-            color: {TEXT_MUTED};
-        }}
-        .dotbar-chip {{
-            background: {BG_CARD};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 6px;
-            padding: 1px 5px;
-            color: {TEXT_PRIMARY};
-        }}
-        .k-chip-row {{
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-            margin-top: 5px;
-        }}
-        .k-chip-yes {{
-            display: inline-block;
-            padding: 2px 9px;
-            border-radius: 999px;
-            font-size: 0.72rem;
-            font-weight: 800;
-            color: {ACCENT_LIME};
-            background: rgba(16, 185, 129, 0.12);
-            border: 1px solid rgba(16, 185, 129, 0.55);
-        }}
-        .k-chip-no {{
-            display: inline-block;
-            padding: 2px 9px;
-            border-radius: 999px;
-            font-size: 0.72rem;
-            font-weight: 800;
-            color: {ACCENT_RED};
-            background: rgba(248, 113, 113, 0.12);
-            border: 1px solid rgba(248, 113, 113, 0.50);
-        }}
-
-        /* Feed badge pill */
-        .feed-pill {{
-            display: inline-block;
-            font-size: 0.72rem;
-            font-weight: 700;
-            padding: 0.2rem 0.55rem;
-            border-radius: 999px;
-            background: rgba(16, 185, 129, 0.14);
-            border: 1px solid rgba(16, 185, 129, 0.42);
-            color: {ACCENT_LIME};
-        }}
-        .feed-pill-warn {{
-            display: inline-block;
-            font-size: 0.72rem;
-            font-weight: 700;
-            padding: 0.2rem 0.55rem;
-            border-radius: 999px;
-            background: rgba(245, 158, 11, 0.12);
-            border: 1px solid rgba(245, 158, 11, 0.4);
-            color: #fbbf24;
-        }}
-
-        /* Expanders */
-        div[data-testid="stExpander"] {{
-            background-color: {BG_CARD};
-            border: 1px solid {BORDER_COLOR};
-            border-radius: 10px;
-            margin-bottom: 0.45rem;
-        }}
-        div[data-testid="stExpander"] summary {{
-            font-size: 0.84rem;
-            font-weight: 600;
-            color: #e2e8f0;
-        }}
-
-        /* Inputs */
-        input, textarea, select {{
-            background-color: {BG_CARD} !important;
-            color: {TEXT_PRIMARY} !important;
-            border-color: {BORDER_COLOR} !important;
-        }}
-        div[data-testid="stTextInput"] input {{
-            border-radius: 10px !important;
-            background-color: {BG_CARD} !important;
-            border: 1px solid {BORDER_COLOR} !important;
-            color: {TEXT_PRIMARY} !important;
-        }}
-        </style>
-        """,
+        f"""<style>
+/* App background & mobile spacing */
+.stApp {{
+background-color: {BG_MAIN};
+color: {TEXT_PRIMARY};
+font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+}}
+.block-container {{
+padding-top: 0.75rem !important;
+padding-bottom: 3rem !important;
+padding-left: 0.85rem !important;
+padding-right: 0.85rem !important;
+max-width: 820px !important;
+margin: 0 auto !important;
+}}
+#MainMenu, footer, header {{
+visibility: hidden;
+height: 0;
+}}
+/* Typography */
+h1, h2, h3, h4 {{
+color: {TEXT_PRIMARY} !important;
+letter-spacing: -0.02em;
+}}
+p, label, span, div {{
+color: inherit;
+}}
+.brand-title {{
+font-size: 1.55rem;
+font-weight: 800;
+letter-spacing: -0.03em;
+color: {TEXT_PRIMARY};
+margin: 0;
+line-height: 1.1;
+}}
+.brand-sub {{
+font-size: 0.72rem;
+color: {TEXT_MUTED};
+margin-left: 0.4rem;
+font-weight: 500;
+}}
+/* Segmented toggle buttons (NFL | NBA & Nav tabs) */
+div[data-testid="stRadio"] > div {{
+gap: 0.25rem !important;
+}}
+.stButton > button {{
+border-radius: 10px !important;
+border: 1px solid {BORDER_COLOR} !important;
+background-color: {BG_CARD} !important;
+color: {TEXT_PRIMARY} !important;
+font-weight: 600 !important;
+font-size: 0.84rem !important;
+padding: 0.4rem 0.75rem !important;
+transition: all 0.15s ease !important;
+white-space: nowrap !important;
+}}
+.stButton > button:hover {{
+border-color: {ACCENT_LIME} !important;
+color: {ACCENT_LIME} !important;
+}}
+.stButton > button[kind="primary"] {{
+background-color: {ACCENT_LIME} !important;
+color: #052e22 !important;
+border-color: {ACCENT_LIME} !important;
+font-weight: 800 !important;
+}}
+.stButton > button[kind="primary"]:hover {{
+background-color: #34d399 !important;
+color: #052e22 !important;
+border-color: #34d399 !important;
+}}
+/* Freshness banner */
+.fresh-banner {{
+background: linear-gradient(90deg, rgba(217, 119, 6, 0.16), rgba(217, 119, 6, 0.08));
+border: 1px solid rgba(245, 158, 11, 0.42);
+border-left: 3px solid {ACCENT_AMBER};
+border-radius: 10px;
+padding: 0.55rem 0.8rem;
+font-size: 0.8rem;
+line-height: 1.3;
+color: #fcd34d;
+font-weight: 600;
+}}
+.fresh-banner-ok {{
+background: rgba(16, 185, 129, 0.10);
+border: 1px solid rgba(16, 185, 129, 0.35);
+border-left: 3px solid {ACCENT_LIME};
+border-radius: 10px;
+padding: 0.55rem 0.8rem;
+font-size: 0.8rem;
+line-height: 1.3;
+color: #6ee7b7;
+font-weight: 600;
+}}
+/* PropHQ stacked horizontal scrollable pill bars */
+div[data-testid="stPills"] > div {{
+display: flex !important;
+flex-wrap: nowrap !important;
+overflow-x: auto !important;
+gap: 0.4rem !important;
+padding: 0.12rem 0 0.28rem 0 !important;
+scrollbar-width: none !important;
+-webkit-overflow-scrolling: touch !important;
+}}
+div[data-testid="stPills"] > div::-webkit-scrollbar {{
+display: none !important;
+}}
+div[data-testid="stPills"] button {{
+flex: 0 0 auto !important;
+white-space: nowrap !important;
+border-radius: 999px !important;
+background-color: #131922 !important;
+border: 1px solid {BORDER_COLOR} !important;
+color: #cbd5e1 !important;
+font-size: 0.8rem !important;
+font-weight: 600 !important;
+padding: 0.3rem 0.78rem !important;
+min-height: 32px !important;
+}}
+:root {{
+--primary-color: #10b981 !important;
+}}
+div[data-testid="stPills"] button[aria-pressed="true"],
+div[data-testid="stPills"] button[kind="pillsActive"],
+div[data-testid="stPills"] button[data-testid*="pillsActive"],
+div[data-testid="stButtonGroup"] button[aria-pressed="true"],
+div[data-testid="stButtonGroup"] button[kind="pillsActive"],
+div[data-testid="stButtonGroup"] button[data-testid*="pillsActive"],
+div[data-testid="stButtonGroup"] button[kind="segmented_controlActive"],
+div[data-testid="stButtonGroup"] button[data-testid*="segmented_controlActive"],
+div[data-testid="stSegmentedControl"] button[aria-pressed="true"],
+div[data-testid="stSegmentedControl"] button[kind="segmented_controlActive"],
+button[data-testid="stBaseButton-pillsActive"],
+button[data-testid="stBaseButton-segmented_controlActive"],
+button[data-baseweb="tag"][aria-checked="true"] {{
+background-color: rgba(16, 185, 129, 0.14) !important;
+border: 1.5px solid #10b981 !important;
+border-color: #10b981 !important;
+color: #34d399 !important;
+box-shadow: none !important;
+outline: none !important;
+font-weight: 700 !important;
+}}
+div[data-testid="stPills"] button[aria-pressed="true"] *,
+div[data-testid="stPills"] button[kind="pillsActive"] *,
+div[data-testid="stButtonGroup"] button[aria-pressed="true"] *,
+div[data-testid="stButtonGroup"] button[kind="pillsActive"] *,
+div[data-testid="stButtonGroup"] button[kind="segmented_controlActive"] *,
+div[data-testid="stSegmentedControl"] button[aria-pressed="true"] * {{
+color: #34d399 !important;
+}}
+div[data-testid="stPills"] button:hover,
+div[data-testid="stButtonGroup"] button:hover,
+div[data-testid="stSegmentedControl"] button:hover {{
+border-color: #10b981 !important;
+color: #f1f5f9 !important;
+}}
+/* Top nav tab strip */
+.nav-active button {{
+border: none !important;
+border-bottom: 2.5px solid {ACCENT_LIME} !important;
+border-radius: 0 !important;
+background: transparent !important;
+color: {TEXT_PRIMARY} !important;
+font-weight: 800 !important;
+padding: 0.35rem 0.4rem !important;
+}}
+.nav-inactive button {{
+border: none !important;
+border-bottom: 2.5px solid transparent !important;
+border-radius: 0 !important;
+background: transparent !important;
+color: {TEXT_MUTED} !important;
+font-weight: 600 !important;
+padding: 0.35rem 0.4rem !important;
+}}
+.nav-inactive button:hover {{
+color: {TEXT_PRIMARY} !important;
+border-color: transparent !important;
+}}
+/* Compact Prop Cards */
+.prop-card {{
+background-color: {BG_CARD};
+border: 1px solid {BORDER_COLOR};
+border-radius: 12px;
+padding: 0.7rem 0.85rem;
+margin-bottom: 0.18rem;
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 0.75rem;
+}}
+.prop-left {{
+min-width: 0;
+flex: 1 1 auto;
+}}
+.prop-player {{
+font-size: 0.96rem;
+font-weight: 700;
+color: {TEXT_PRIMARY};
+line-height: 1.25;
+white-space: nowrap;
+overflow: hidden;
+text-overflow: ellipsis;
+}}
+.prop-line {{
+font-size: 0.8rem;
+color: #cbd5e1;
+font-weight: 500;
+margin-top: 1px;
+}}
+.prop-meta {{
+font-size: 0.73rem;
+color: {TEXT_MUTED};
+margin-top: 2px;
+}}
+.prop-right {{
+text-align: right;
+flex: 0 0 auto;
+}}
+.prop-prob {{
+font-size: 1.15rem;
+font-weight: 800;
+color: {TEXT_PRIMARY};
+line-height: 1.15;
+font-variant-numeric: tabular-nums;
+}}
+.prop-ev-pos {{
+font-size: 0.74rem;
+font-weight: 700;
+color: {ACCENT_LIME};
+font-variant-numeric: tabular-nums;
+}}
+.prop-ev-neg {{
+font-size: 0.74rem;
+font-weight: 600;
+color: {ACCENT_RED};
+font-variant-numeric: tabular-nums;
+}}
+/* Count line */
+.count-line {{
+font-size: 0.8rem;
+color: {TEXT_MUTED};
+font-weight: 600;
+margin: 0.35rem 0 0.5rem 0;
+}}
+.count-line span.pos {{
+color: {ACCENT_LIME};
+font-weight: 700;
+}}
+/* Detail drawer tables inside prop cards */
+.detail-title {{
+font-size: 0.78rem;
+font-weight: 700;
+color: {TEXT_MUTED};
+margin: 0.45rem 0 0.3rem 0;
+display: flex;
+align-items: center;
+justify-content: space-between;
+}}
+.agree-high {{
+color: {ACCENT_LIME};
+font-size: 0.72rem;
+font-weight: 700;
+}}
+.agree-split {{
+color: {ACCENT_AMBER};
+font-size: 0.72rem;
+font-weight: 700;
+}}
+table.prophq-tbl {{
+width: 100%;
+border-collapse: collapse;
+font-size: 0.77rem;
+margin-bottom: 0.45rem;
+font-variant-numeric: tabular-nums;
+}}
+table.prophq-tbl th {{
+text-align: left;
+color: {TEXT_MUTED};
+font-weight: 600;
+padding: 0.3rem 0.35rem;
+border-bottom: 1px solid {BORDER_COLOR};
+}}
+table.prophq-tbl th.num, table.prophq-tbl td.num {{
+text-align: right;
+}}
+table.prophq-tbl td {{
+padding: 0.35rem 0.35rem;
+border-bottom: 1px solid rgba(36, 47, 61, 0.65);
+color: #e2e8f0;
+}}
+table.prophq-tbl td.ev-pos {{
+color: {ACCENT_LIME};
+font-weight: 700;
+text-align: right;
+}}
+table.prophq-tbl td.ev-neg {{
+color: {ACCENT_RED};
+text-align: right;
+}}
+/* Hero verdict card on Slip */
+.hero-card {{
+background-color: {BG_CARD};
+border: 1px solid {BORDER_COLOR};
+border-radius: 14px;
+padding: 0.95rem 1.05rem;
+margin: 0.5rem 0 0.75rem 0;
+}}
+.hero-top {{
+display: flex;
+justify-content: space-between;
+align-items: center;
+gap: 0.5rem;
+margin-bottom: 0.75rem;
+}}
+.hero-badge {{
+font-size: 0.85rem;
+font-weight: 800;
+padding: 0.25rem 0.75rem;
+border-radius: 999px;
+letter-spacing: 0.02em;
+text-transform: uppercase;
+}}
+.badge-play {{
+background: rgba(16, 185, 129, 0.16);
+color: {ACCENT_LIME};
+border: 1px solid {ACCENT_LIME};
+}}
+.badge-pass {{
+background: rgba(100, 116, 139, 0.18);
+color: #cbd5e1;
+border: 1px solid {ACCENT_SLATE};
+}}
+.badge-flip {{
+background: rgba(245, 158, 11, 0.16);
+color: #fbbf24;
+border: 1px solid {ACCENT_AMBER};
+}}
+.badge-missing {{
+background: rgba(245, 158, 11, 0.12);
+color: #fcd34d;
+border: 1px dashed {ACCENT_AMBER};
+}}
+.mini-grid {{
+display: grid;
+grid-template-columns: repeat(3, 1fr);
+gap: 0.5rem;
+}}
+.mini-cell {{
+background: {BG_ELEVATED};
+border: 1px solid {BORDER_COLOR};
+border-radius: 10px;
+padding: 0.45rem 0.6rem;
+}}
+.mini-label {{
+font-size: 0.68rem;
+color: {TEXT_MUTED};
+font-weight: 600;
+text-transform: uppercase;
+letter-spacing: 0.03em;
+}}
+.mini-val {{
+font-size: 0.96rem;
+font-weight: 800;
+color: {TEXT_PRIMARY};
+margin-top: 1px;
+font-variant-numeric: tabular-nums;
+}}
+/* Volatile 0.5 line caution badge */
+.vol-badge {{
+display: inline-block;
+font-size: 0.67rem;
+font-weight: 700;
+padding: 0.1rem 0.45rem;
+margin-left: 0.35rem;
+border-radius: 999px;
+background: rgba(245, 158, 11, 0.14);
+border: 1px solid rgba(245, 158, 11, 0.55);
+color: #fbbf24;
+vertical-align: middle;
+}}
+.gap-badge {{
+display: inline-block;
+margin-left: 6px;
+padding: 1px 6px;
+border-radius: 6px;
+font-size: 0.64rem;
+font-weight: 700;
+color: {ACCENT_AMBER};
+background: rgba(245, 158, 11, 0.14);
+border: 1px solid rgba(245, 158, 11, 0.45);
+vertical-align: middle;
+}}
+.sim-wrap {{
+background: {BG_ELEVATED};
+border: 1px solid {BORDER_COLOR};
+border-radius: 10px;
+padding: 10px 12px 8px 12px;
+margin: 8px 0 10px 0;
+}}
+.sim-bars {{
+display: flex;
+align-items: flex-end;
+gap: 4px;
+height: 92px;
+padding-top: 8px;
+border-bottom: 1px solid {BORDER_COLOR};
+}}
+.sim-bin {{
+flex: 1;
+display: flex;
+flex-direction: column;
+align-items: center;
+justify-content: flex-end;
+height: 100%;
+min-width: 0;
+}}
+.sim-bar {{
+width: 100%;
+border-radius: 4px 4px 0 0;
+min-height: 2px;
+}}
+.sim-bar-over {{ background: {ACCENT_LIME}; }}
+.sim-bar-under {{ background: #475569; }}
+.sim-bar-line {{
+outline: 1.5px solid {ACCENT_AMBER};
+outline-offset: -1px;
+}}
+.sim-x {{
+display: flex;
+justify-content: space-between;
+font-size: 0.66rem;
+color: {TEXT_MUTED};
+margin-top: 4px;
+}}
+.l10-dots {{
+display: flex;
+flex-wrap: wrap;
+gap: 6px;
+margin-top: 8px;
+align-items: center;
+}}
+.l10-dot {{
+display: inline-block;
+padding: 2px 6px;
+border-radius: 999px;
+font-size: 0.66rem;
+font-weight: 700;
+line-height: 1.2;
+}}
+.l10-over {{
+background: rgba(16, 185, 129, 0.16);
+border: 1px solid rgba(16, 185, 129, 0.55);
+color: {ACCENT_LIME};
+}}
+.l10-under {{
+background: rgba(100, 116, 139, 0.18);
+border: 1px solid rgba(100, 116, 139, 0.45);
+color: #cbd5e1;
+}}
+.disc-note {{
+font-size: 0.74rem;
+color: {TEXT_MUTED};
+background: {BG_CARD};
+border: 1px solid {BORDER_COLOR};
+border-radius: 8px;
+padding: 7px 10px;
+margin: 6px 0 8px 0;
+}}
+.edge-meter-wrap {{
+margin-top: 10px;
+padding-top: 8px;
+border-top: 1px solid {BORDER_COLOR};
+}}
+.edge-meter-head {{
+display: flex;
+justify-content: space-between;
+font-size: 0.70rem;
+color: {TEXT_MUTED};
+margin-bottom: 4px;
+}}
+.edge-track {{
+position: relative;
+height: 10px;
+border-radius: 999px;
+background: #1e293b;
+border: 1px solid {BORDER_COLOR};
+overflow: visible;
+}}
+.edge-fill {{
+position: absolute;
+top: 0;
+bottom: 0;
+border-radius: 999px;
+}}
+.edge-hurdle {{
+position: absolute;
+top: -3px;
+bottom: -3px;
+width: 2.5px;
+background: {ACCENT_AMBER};
+border-radius: 2px;
+}}
+.edge-marker {{
+position: absolute;
+top: -3px;
+width: 14px;
+height: 14px;
+border-radius: 999px;
+transform: translateX(-50%);
+border: 2px solid {BG_CARD};
+}}
+.l10-chart-wrap {{
+background: {BG_ELEVATED};
+border: 1px solid {BORDER_COLOR};
+border-radius: 10px;
+padding: 10px 10px 8px 10px;
+margin: 8px 0 8px 0;
+}}
+.l10-chart-head {{
+display: flex;
+justify-content: space-between;
+align-items: center;
+font-size: 0.72rem;
+color: {TEXT_MUTED};
+margin-bottom: 6px;
+}}
+.l10-bars-box {{
+position: relative;
+display: flex;
+align-items: flex-end;
+gap: 5px;
+height: 108px;
+padding-top: 18px;
+border-bottom: 1px solid {BORDER_COLOR};
+}}
+.l10-bar-col {{
+flex: 1;
+display: flex;
+flex-direction: column;
+align-items: center;
+justify-content: flex-end;
+height: 100%;
+min-width: 0;
+position: relative;
+z-index: 2;
+}}
+.l10-bar-val {{
+font-size: 0.62rem;
+font-weight: 700;
+color: {TEXT_PRIMARY};
+margin-bottom: 2px;
+line-height: 1;
+}}
+.l10-bar {{
+width: 100%;
+border-radius: 4px 4px 0 0;
+min-height: 4px;
+}}
+.l10-line-dash {{
+position: absolute;
+left: 0;
+right: 0;
+border-top: 1.5px dashed {ACCENT_AMBER};
+z-index: 3;
+pointer-events: none;
+}}
+.l10-line-tag {{
+position: absolute;
+right: 2px;
+top: -14px;
+font-size: 0.60rem;
+font-weight: 700;
+color: {ACCENT_AMBER};
+background: rgba(11, 15, 20, 0.85);
+padding: 0 4px;
+border-radius: 3px;
+}}
+.spark-wrap {{
+display: flex;
+align-items: center;
+justify-content: space-between;
+gap: 10px;
+margin-top: 8px;
+padding-top: 7px;
+border-top: 1px solid {BORDER_COLOR};
+}}
+.trend-pill {{
+font-size: 0.64rem;
+font-weight: 800;
+padding: 2px 7px;
+border-radius: 999px;
+white-space: nowrap;
+}}
+.dotbar-wrap {{
+background: {BG_ELEVATED};
+border: 1px solid {BORDER_COLOR};
+border-radius: 10px;
+padding: 8px 10px 10px 10px;
+margin: 8px 0 10px 0;
+}}
+.dotbar-track {{
+position: relative;
+height: 28px;
+margin: 6px 8px 4px 8px;
+}}
+.dotbar-rail {{
+position: absolute;
+left: 0;
+right: 0;
+top: 13px;
+height: 2px;
+background: #2c3a4c;
+border-radius: 2px;
+}}
+.dotbar-fair {{
+position: absolute;
+top: 1px;
+bottom: 1px;
+width: 2px;
+background: {ACCENT_LIME};
+transform: translateX(-50%);
+}}
+.dotbar-dot {{
+position: absolute;
+top: 9px;
+width: 10px;
+height: 10px;
+border-radius: 999px;
+transform: translateX(-50%);
+border: 1.5px solid {BG_CARD};
+}}
+.dotbar-legend {{
+display: flex;
+flex-wrap: wrap;
+gap: 6px;
+margin-top: 4px;
+font-size: 0.64rem;
+color: {TEXT_MUTED};
+}}
+.dotbar-chip {{
+background: {BG_CARD};
+border: 1px solid {BORDER_COLOR};
+border-radius: 6px;
+padding: 1px 5px;
+color: {TEXT_PRIMARY};
+}}
+.k-chip-row {{
+display: flex;
+flex-wrap: wrap;
+gap: 6px;
+margin-top: 5px;
+}}
+.k-chip-yes {{
+display: inline-block;
+padding: 2px 9px;
+border-radius: 999px;
+font-size: 0.72rem;
+font-weight: 800;
+color: {ACCENT_LIME};
+background: rgba(16, 185, 129, 0.12);
+border: 1px solid rgba(16, 185, 129, 0.55);
+}}
+.k-chip-no {{
+display: inline-block;
+padding: 2px 9px;
+border-radius: 999px;
+font-size: 0.72rem;
+font-weight: 800;
+color: {ACCENT_RED};
+background: rgba(248, 113, 113, 0.12);
+border: 1px solid rgba(248, 113, 113, 0.50);
+}}
+/* Feed badge pill */
+.feed-pill {{
+display: inline-block;
+font-size: 0.72rem;
+font-weight: 700;
+padding: 0.2rem 0.55rem;
+border-radius: 999px;
+background: rgba(16, 185, 129, 0.14);
+border: 1px solid rgba(16, 185, 129, 0.42);
+color: {ACCENT_LIME};
+}}
+.feed-pill-warn {{
+display: inline-block;
+font-size: 0.72rem;
+font-weight: 700;
+padding: 0.2rem 0.55rem;
+border-radius: 999px;
+background: rgba(245, 158, 11, 0.12);
+border: 1px solid rgba(245, 158, 11, 0.4);
+color: #fbbf24;
+}}
+/* Expanders */
+div[data-testid="stExpander"] {{
+background-color: {BG_CARD};
+border: 1px solid {BORDER_COLOR};
+border-radius: 10px;
+margin-bottom: 0.45rem;
+}}
+div[data-testid="stExpander"] summary {{
+font-size: 0.84rem;
+font-weight: 600;
+color: #e2e8f0;
+}}
+/* Inputs */
+input, textarea, select {{
+background-color: {BG_CARD} !important;
+color: {TEXT_PRIMARY} !important;
+border-color: {BORDER_COLOR} !important;
+}}
+div[data-testid="stTextInput"] input {{
+border-radius: 10px !important;
+background-color: {BG_CARD} !important;
+border: 1px solid {BORDER_COLOR} !important;
+color: {TEXT_PRIMARY} !important;
+}}
+</style>""",
         unsafe_allow_html=True,
     )
 
@@ -3753,16 +3738,7 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
             empty_sub = "Connect your Odds API key in Streamlit Secrets or add a prop manually on the Slip tab."
 
         st.markdown(
-            f"""
-            <div style="background:{BG_CARD};border:1px dashed {BORDER_COLOR};border-radius:12px;padding:1.25rem;text-align:center;">
-              <div style="font-size:0.95rem;font-weight:700;color:{TEXT_PRIMARY};margin-bottom:0.35rem;">
-                {html.escape(empty_head)}
-              </div>
-              <div style="font-size:0.82rem;color:{TEXT_MUTED};margin-bottom:0.5rem;">
-                {html.escape(empty_sub)}
-              </div>
-            </div>
-            """,
+            f"""<div style="background:{BG_CARD};border:1px dashed {BORDER_COLOR};border-radius:12px;padding:1.25rem;text-align:center;"><div style="font-size:0.95rem;font-weight:700;color:{TEXT_PRIMARY};margin-bottom:0.35rem;">{html.escape(empty_head)}</div><div style="font-size:0.82rem;color:{TEXT_MUTED};margin-bottom:0.5rem;">{html.escape(empty_sub)}</div></div>""",
             unsafe_allow_html=True,
         )
         eb1, eb2 = st.columns(2)
@@ -3817,23 +3793,23 @@ def render_board_tab(games: List[Dict[str, Any]], games_status: str, kalshi_stat
 
         row_l, row_r = st.columns([5.6, 0.95], vertical_alignment="center")
         with row_l:
-            st.markdown(
-                f"""
-                <div class="prop-card">
-                  <div class="prop-left">
-                    <div class="prop-player">{html.escape(c['player'])}</div>
-                    <div class="prop-line">{html.escape(headline_txt)}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(c['stat_label'], float(c['line'])) else ''}{'<span class="gap-badge">Wide gap — double-check news</span>' if float(c.get('spread_pp', 0.0)) > 5.5 else ''}</div>
-                    {kalshi_pills_html}
-                    <div class="prop-meta">{html.escape(meta_txt)}</div>
-                  </div>
-                  <div class="prop-right">
-                    <div class="prop-prob">{c['true_prob']*100:.1f}%</div>
-                    <div class="{ev_style}">{html.escape(ev_str)}</div>
-                  </div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+            vol_b = '<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(c['stat_label'], float(c['line'])) else ''
+            gap_b = '<span class="gap-badge">Wide gap — double-check news</span>' if float(c.get('spread_pp', 0.0)) > 5.5 else ''
+            card_html = (
+                f'<div class="prop-card">'
+                f'<div class="prop-left">'
+                f'<div class="prop-player">{html.escape(c["player"])}</div>'
+                f'<div class="prop-line">{html.escape(headline_txt)}{vol_b}{gap_b}</div>'
+                f'{kalshi_pills_html}'
+                f'<div class="prop-meta">{html.escape(meta_txt)}</div>'
+                f'</div>'
+                f'<div class="prop-right">'
+                f'<div class="prop-prob">{c["true_prob"]*100:.1f}%</div>'
+                f'<div class="{ev_style}">{html.escape(ev_str)}</div>'
+                f'</div>'
+                f'</div>'
             )
+            st.markdown(card_html, unsafe_allow_html=True)
         with row_r:
             btn_key = f"add_{idx}_{c['event_id']}_{normalize_name(c['player'])}_{c['stat_key']}_{c['line']}"
             if st.button("＋", use_container_width=True, key=btn_key, help="Send this prop straight to Slip"):
@@ -4692,29 +4668,40 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             badge_cls = "badge-pass"
 
     # Hero Verdict Card (2×3 mini-grid)
-    st.markdown(
-        f"""
-        <div class="hero-card">
-          <div class="hero-top">
-            <div>
-              <div style="font-size:1.05rem;font-weight:800;color:{TEXT_PRIMARY};">{html.escape(player_name or 'Select player')}</div>
-              <div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(format_kalshi_contract(side, float(prop_line), stat_label) + f" (eq. {side} {prop_line:g})" if platform == "Kalshi" else f"{side} {prop_line:g} {stat_label}")} · {html.escape(platform)} {html.escape(platform_price_txt)}{'<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(stat_label, float(prop_line)) else ''}</div>
-            </div>
-            <div class="hero-badge {badge_cls}">{html.escape(verdict)}</div>
-          </div>
-          <div class="mini-grid">
-            <div class="mini-cell"><div class="mini-label">Hurdle</div><div class="mini-val">{hurdle_p*100:.1f}%</div></div>
-            <div class="mini-cell"><div class="mini-label">True %</div><div class="mini-val">{f"{true_low*100:.1f}–{true_high*100:.1f}%" if true_low is not None else "Missing"}</div></div>
-            <div class="mini-cell"><div class="mini-label">Edge</div><div class="mini-val" style="color:{ACCENT_LIME if (edge_pct or -1) > 0 else TEXT_PRIMARY};">{f"{edge_pct:+.1f}%" if edge_pct is not None else "—"}</div></div>
-            <div class="mini-cell"><div class="mini-label">Stake</div><div class="mini-val">{f"${suggested_stake:.2f}" if suggested_stake > 0 else "$0.00"}</div></div>
-            <div class="mini-cell"><div class="mini-label">$ EV</div><div class="mini-val" style="color:{ACCENT_LIME if ev_dollars > 0 else TEXT_PRIMARY};">{f"${ev_dollars:+.2f}" if ev_dollars != 0 else "$0.00"}</div></div>
-            <div class="mini-cell"><div class="mini-label">Anchor</div><div class="mini-val" style="font-size:0.82rem;">{html.escape(confidence)}</div></div>
-          </div>
-          {render_edge_meter_html(true_low, hurdle_p) if true_low is not None else ""}
-        </div>
-        """,
-        unsafe_allow_html=True,
+    _h_line_lbl = (
+        format_kalshi_contract(side, float(prop_line), stat_label) + f" (eq. {side} {prop_line:g})"
+        if platform == "Kalshi"
+        else f"{side} {prop_line:g} {stat_label}"
     )
+    _h_vol = '<span class="vol-badge">Volatile 0.5 line</span>' if is_volatile_half_line(stat_label, float(prop_line)) else ''
+    _h_true = f"{true_low*100:.1f}–{true_high*100:.1f}%" if true_low is not None else "Missing"
+    _h_edge = f"{edge_pct:+.1f}%" if edge_pct is not None else "—"
+    _h_edge_c = ACCENT_LIME if (edge_pct or -1) > 0 else TEXT_PRIMARY
+    _h_stake = f"${suggested_stake:.2f}" if suggested_stake > 0 else "$0.00"
+    _h_ev = f"${ev_dollars:+.2f}" if ev_dollars != 0 else "$0.00"
+    _h_ev_c = ACCENT_LIME if ev_dollars > 0 else TEXT_PRIMARY
+    _h_meter = render_edge_meter_html(true_low, hurdle_p) if true_low is not None else ""
+    hero_html = (
+        f'<div class="hero-card">'
+        f'<div class="hero-top">'
+        f'<div>'
+        f'<div style="font-size:1.05rem;font-weight:800;color:{TEXT_PRIMARY};">{html.escape(player_name or "Select player")}</div>'
+        f'<div style="font-size:0.8rem;color:{TEXT_MUTED};">{html.escape(_h_line_lbl)} · {html.escape(platform)} {html.escape(platform_price_txt)}{_h_vol}</div>'
+        f'</div>'
+        f'<div class="hero-badge {badge_cls}">{html.escape(verdict)}</div>'
+        f'</div>'
+        f'<div class="mini-grid">'
+        f'<div class="mini-cell"><div class="mini-label">Hurdle</div><div class="mini-val">{hurdle_p*100:.1f}%</div></div>'
+        f'<div class="mini-cell"><div class="mini-label">True %</div><div class="mini-val">{_h_true}</div></div>'
+        f'<div class="mini-cell"><div class="mini-label">Edge</div><div class="mini-val" style="color:{_h_edge_c};">{_h_edge}</div></div>'
+        f'<div class="mini-cell"><div class="mini-label">Stake</div><div class="mini-val">{_h_stake}</div></div>'
+        f'<div class="mini-cell"><div class="mini-label">$ EV</div><div class="mini-val" style="color:{_h_ev_c};">{_h_ev}</div></div>'
+        f'<div class="mini-cell"><div class="mini-label">Anchor</div><div class="mini-val" style="font-size:0.82rem;">{html.escape(confidence)}</div></div>'
+        f'</div>'
+        f'{_h_meter}'
+        f'</div>'
+    )
+    st.markdown(hero_html, unsafe_allow_html=True)
 
     if is_volatile_half_line(stat_label, float(prop_line)):
         st.warning("Volatile 0.5 line — double-check the exact multiplier inside PrizePicks or Underdog before betting.")
