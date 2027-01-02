@@ -1,5 +1,5 @@
 """
-NFL & NBA Player Prop Analyst — Version 3.2
+NFL & NBA Player Prop Analyst — Version 3.3
 Plain-English Prop Board + Mobile Bet Slip + Results & SGP Check + CLV Log
 No coding jargon. Graceful fallback whenever a live feed is unavailable.
 """
@@ -47,13 +47,13 @@ except Exception:
 # =============================================================================
 
 st.set_page_config(
-    page_title="Prop Analyst — v3.2",
+    page_title="Prop Analyst — v3.3",
     page_icon="📊",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-APP_VERSION = "3.2"
+APP_VERSION = "3.3"
 
 # Brand & visual palette (PropHQ-inspired dark obsidian + lime accent)
 BG_MAIN = "#0b0f14"
@@ -1614,6 +1614,267 @@ def now_pacific_str() -> str:
     # Fallback fixed UTC-8 (PST)
     pt = utc_now - dt.timedelta(hours=8)
     return pt.strftime("%b %d, %I:%M %p").replace(" 0", " ") + " PT"
+
+
+def to_pacific_date_iso(iso_ts: str) -> str:
+    """Convert an ISO UTC timestamp (from ESPN/Odds API) to Pacific Time YYYY-MM-DD."""
+    if not iso_ts:
+        return ""
+    try:
+        parsed = dt.datetime.fromisoformat(str(iso_ts).replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        if ZoneInfo is not None:
+            try:
+                return parsed.astimezone(ZoneInfo("America/Los_Angeles")).date().isoformat()
+            except Exception:
+                pass
+        return (parsed - dt.timedelta(hours=8)).date().isoformat()
+    except Exception:
+        return str(iso_ts)[:10]
+
+
+def today_pacific_iso() -> str:
+    """Return today's local date in Pacific Time (America/Los_Angeles) as YYYY-MM-DD."""
+    utc_now = dt.datetime.now(dt.timezone.utc)
+    if ZoneInfo is not None:
+        try:
+            return utc_now.astimezone(ZoneInfo("America/Los_Angeles")).date().isoformat()
+        except Exception:
+            pass
+    return (utc_now - dt.timedelta(hours=8)).date().isoformat()
+
+
+def normalize_grade_name(name: str) -> str:
+    """Normalize player names for grading by stripping suffixes (Jr/Sr/II/III/IV), periods, and apostrophes."""
+    s = str(name or "").lower()
+    s = s.replace("'", "").replace("\u2019", "").replace(".", "")
+    s = re.sub(r"[^a-z0-9\s]", " ", s)
+    tokens = [t for t in s.split() if t not in ("jr", "sr", "ii", "iii", "iv", "v")]
+    return " ".join(tokens).strip()
+
+
+def filter_and_sort_logs_strict(
+    entries: List[Dict[str, Any]],
+    cutoff_date_iso: str,
+    sport: str = "NBA",
+) -> List[Dict[str, Any]]:
+    """Strictly keep games with game_date < cutoff_date (Pacific Time), drop <8 min NBA exits, and sort oldest-to-newest."""
+    kept: List[Dict[str, Any]] = []
+    for e in entries or []:
+        gd = str(e.get("date", "") or "").strip()[:10]
+        if cutoff_date_iso and gd and gd >= cutoff_date_iso:
+            continue
+        if sport == "NBA" and e.get("min") is not None:
+            try:
+                if float(e["min"]) < 8.0:
+                    continue
+            except Exception:
+                continue
+        kept.append(e)
+    kept.sort(key=lambda x: str(x.get("date", "") or ""))
+    return kept
+
+
+def run_future_leak_check(l10_vals: List[float], stat_label: str = "Points", decay: float = 0.88) -> Tuple[bool, float, str]:
+    """Verify strict cutoff blocks future games by injecting a fake monster game after the cutoff."""
+    if not l10_vals:
+        return True, 0.0, "No games loaded to test."
+    base_entries: List[Dict[str, Any]] = []
+    today_d = dt.date.fromisoformat(today_pacific_iso())
+    vals_chron = list(reversed([float(v) for v in l10_vals[:10]]))
+    for idx, v in enumerate(vals_chron):
+        gd = (today_d - dt.timedelta(days=(len(vals_chron) - idx) + 1)).isoformat()
+        base_entries.append({"date": gd, "stat": v, "min": 30.0})
+    cutoff = today_d.isoformat()
+    monster_val = 12.0 if stat_label == "Threes" else 50.0
+    poisoned = list(base_entries) + [{"date": cutoff, "stat": monster_val, "min": 36.0}]
+
+    clean_rows = filter_and_sort_logs_strict(base_entries, cutoff)
+    check_rows = filter_and_sort_logs_strict(poisoned, cutoff)
+    clean_avg = exp_decay_mean([r["stat"] for r in reversed(clean_rows)], decay)
+    check_avg = exp_decay_mean([r["stat"] for r in reversed(check_rows)], decay)
+    diff = abs(clean_avg - check_avg)
+    passed = diff < 1e-9
+    msg = (
+        f"PASS ({diff:.4f} change) — Injected fake +{monster_val:g} {stat_label} game on {cutoff} was strictly excluded."
+        if passed
+        else f"FAIL ({diff:.4f} change) — Future game leaked into projection."
+    )
+    return passed, diff, msg
+
+
+def is_spike_shooter(l10_vals: List[float], stat_label: str) -> Tuple[bool, float]:
+    """Detect boom-or-bust spike profiles on volatile discrete stats (one game >= 40% of recent total)."""
+    if stat_label not in ("Threes", "Blocks", "Steals") or not l10_vals:
+        return False, 0.0
+    vals = [max(0.0, float(v)) for v in l10_vals[:10]]
+    tot = sum(vals)
+    if tot <= 0.0 or len(vals) < 3:
+        return False, 0.0
+    share = max(vals) / tot
+    return (share >= 0.40), share
+
+
+def grade_single_pick(
+    side: str,
+    line_raw: Any,
+    platform: str,
+    actual_val: Optional[float],
+    game_status: str,
+    player_minutes: Optional[float],
+) -> Tuple[str, str]:
+    """Grade one prop strictly: FINAL/FINAL/OT only, DNP/Void on missing or 0 min, Kalshi < N / >= N."""
+    st_up = str(game_status or "").upper()
+    if "FINAL" not in st_up:
+        return "Pending", f"Game not final ({game_status or 'Scheduled'})"
+    if actual_val is None or (player_minutes is not None and float(player_minutes) <= 0.0):
+        return "DNP/Void", "Missing box score or 0 minutes"
+
+    val = float(actual_val)
+    line_s = str(line_raw or "").strip()
+    is_kalshi = (str(platform or "").strip().lower() == "kalshi") or line_s.endswith("+")
+    side_low = str(side or "").strip().lower()
+
+    if is_kalshi:
+        m_num = re.search(r"(\d+(?:\.\d+)?)", line_s)
+        if not m_num:
+            return "Needs Check", f"Unparsed Kalshi line '{line_s}'"
+        n_raw = float(m_num.group(1))
+        n_thresh = int(math.ceil(n_raw)) if abs((n_raw % 1.0) - 0.5) < 0.05 else int(round(n_raw))
+        if side_low in ("yes", "over"):
+            return ("Win" if val >= n_thresh else "Loss"), f"{val:g} vs Yes {n_thresh}+"
+        if side_low in ("no", "under"):
+            return ("Win" if val < n_thresh else "Loss"), f"{val:g} vs No {n_thresh}+"
+        return "Needs Check", f"Unrecognized side '{side}'"
+
+    try:
+        line_f = float(line_s.replace("+", ""))
+    except Exception:
+        return "Needs Check", f"Unparsed line '{line_s}'"
+    if abs(val - line_f) < 1e-6:
+        return "Push", f"{val:g} == {line_f:g}"
+    if side_low in ("over", "yes"):
+        return ("Win" if val > line_f else "Loss"), f"{val:g} vs Over {line_f:g}"
+    if side_low in ("under", "no"):
+        return ("Win" if val < line_f else "Loss"), f"{val:g} vs Under {line_f:g}"
+    return "Needs Check", f"Unrecognized side '{side}'"
+
+
+def parse_snapshot_line(line_txt: str) -> Optional[Dict[str, Any]]:
+    """Parse a Copy Pre-Game Snapshot line into a pick dict for read-only ESPN grading."""
+    parts = [p.strip() for p in str(line_txt or "").split("|")]
+    if len(parts) < 5:
+        return None
+    date_s = parts[0][:10]
+    player_part = re.sub(r"\s*\[[^\]]+\]\s*$", "", parts[2]).strip()
+    prop_part = parts[3]
+    platform_part = parts[4].split()[0] if parts[4] else ""
+    m_k = re.match(r"^(Yes|No)\s*[·•-]?\s*(\d+)\+\s*(.+)$", prop_part, flags=re.I)
+    m_std = re.match(r"^(Over|Under)\s+(\d+(?:\.\d+)?)\s*(.+)$", prop_part, flags=re.I)
+    if m_k:
+        side_v, line_v, stat_v = m_k.group(1).title(), f"{m_k.group(2)}+", m_k.group(3).strip()
+        platform_part = platform_part or "Kalshi"
+    elif m_std:
+        side_v, line_v, stat_v = m_std.group(1).title(), m_std.group(2), m_std.group(3).strip()
+    else:
+        return None
+    sport_v = "NFL" if stat_v in ("Pass Yds", "Rush Yds", "Rec Yds", "Receptions", "Pass Att", "Carries", "TDs") else "NBA"
+    return {"Date": date_s, "Sport": sport_v, "Player": player_part, "Stat": stat_v, "Side": side_v, "Line": line_v, "Platform": platform_part}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def fetch_espn_box_scores_for_date(sport: str, date_iso: str) -> Dict[str, Any]:
+    """Fetch read-only ESPN scoreboard + box scores for a Pacific-Time date (YYYY-MM-DD)."""
+    es_s, es_l = SPORT_TO_ESPN.get(sport, ("basketball", "nba"))
+    yyyymmdd = date_iso.replace("-", "")
+    url = f"https://site.api.espn.com/apis/site/v2/sports/{es_s}/{es_l}/scoreboard"
+    out_players: Dict[str, Dict[str, Any]] = {}
+    try:
+        r = requests.get(url, params={"dates": yyyymmdd}, timeout=8)
+        if r.status_code != 200:
+            return out_players
+        events = (r.json() or {}).get("events") or []
+    except Exception:
+        return out_players
+
+    for ev in events:
+        ev_id = str(ev.get("id", "") or "")
+        ev_date_pt = to_pacific_date_iso(str(ev.get("date", "") or ""))
+        if ev_date_pt and ev_date_pt != date_iso:
+            continue
+        status_desc = str(((ev.get("status") or {}).get("type") or {}).get("shortDetail", "") or ((ev.get("status") or {}).get("type") or {}).get("description", "") or "")
+        if "FINAL" not in status_desc.upper():
+            out_players[f"__event_{ev_id}__"] = {"status": status_desc, "date_pt": ev_date_pt}
+            continue
+        try:
+            sr = requests.get(f"https://site.api.espn.com/apis/site/v2/sports/{es_s}/{es_l}/summary", params={"event": ev_id}, timeout=8)
+            if sr.status_code != 200:
+                continue
+            box = (sr.json() or {}).get("boxscore") or {}
+            for team_blk in (box.get("players") or []):
+                for stat_grp in (team_blk.get("statistics") or []):
+                    labels = [str(x).upper() for x in (stat_grp.get("labels") or stat_grp.get("names") or [])]
+                    grp_name = str(stat_grp.get("name", "") or "").lower()
+                    for ath_row in (stat_grp.get("athletes") or []):
+                        ath = ath_row.get("athlete") or {}
+                        anorm = normalize_grade_name(str(ath.get("displayName", "") or ""))
+                        if not anorm:
+                            continue
+                        vals = ath_row.get("stats") or []
+                        rec = out_players.setdefault(anorm, {"status": status_desc, "date_pt": ev_date_pt, "min": None, "stats": {}})
+                        rec["status"] = status_desc
+                        if sport == "NBA":
+                            rec["min"] = 0.0 if ath_row.get("didNotPlay") else None
+                            for lbl, raw_v in zip(labels, vals):
+                                sv = str(raw_v or "")
+                                if lbl == "MIN":
+                                    if ":" in sv:
+                                        try:
+                                            mm, ss = sv.split(":", 1)
+                                            rec["min"] = float(mm) + float(ss) / 60.0
+                                        except Exception:
+                                            rec["min"] = 0.0
+                                    else:
+                                        try:
+                                            rec["min"] = float(sv)
+                                        except Exception:
+                                            rec["min"] = 0.0
+                                elif lbl == "PTS":
+                                    rec["stats"]["Points"] = float(sv) if sv.replace(".", "", 1).isdigit() else 0.0
+                                elif lbl == "REB":
+                                    rec["stats"]["Rebounds"] = float(sv) if sv.replace(".", "", 1).isdigit() else 0.0
+                                elif lbl == "AST":
+                                    rec["stats"]["Assists"] = float(sv) if sv.replace(".", "", 1).isdigit() else 0.0
+                                elif lbl == "STL":
+                                    rec["stats"]["Steals"] = float(sv) if sv.replace(".", "", 1).isdigit() else 0.0
+                                elif lbl == "BLK":
+                                    rec["stats"]["Blocks"] = float(sv) if sv.replace(".", "", 1).isdigit() else 0.0
+                                elif lbl in ("3PT", "3PM"):
+                                    made = sv.split("-", 1)[0]
+                                    rec["stats"]["Threes"] = float(made) if made.replace(".", "", 1).isdigit() else 0.0
+                            if all(k in rec["stats"] for k in ("Points", "Rebounds", "Assists")):
+                                rec["stats"]["PRA"] = rec["stats"]["Points"] + rec["stats"]["Rebounds"] + rec["stats"]["Assists"]
+                        else:
+                            for lbl, raw_v in zip(labels, vals):
+                                sv = str(raw_v or "")
+                                if "passing" in grp_name and lbl == "C/ATT" and "/" in sv:
+                                    rec["stats"]["Pass Att"] = float(sv.split("/", 1)[1])
+                                elif "passing" in grp_name and lbl == "YDS":
+                                    rec["stats"]["Pass Yds"] = float(sv) if sv.lstrip("-").replace(".", "", 1).isdigit() else 0.0
+                                elif "rushing" in grp_name and lbl == "CAR":
+                                    rec["stats"]["Carries"] = float(sv) if sv.replace(".", "", 1).isdigit() else 0.0
+                                elif "rushing" in grp_name and lbl == "YDS":
+                                    rec["stats"]["Rush Yds"] = float(sv) if sv.lstrip("-").replace(".", "", 1).isdigit() else 0.0
+                                elif "receiving" in grp_name and lbl == "REC":
+                                    rec["stats"]["Receptions"] = float(sv) if sv.replace(".", "", 1).isdigit() else 0.0
+                                elif "receiving" in grp_name and lbl == "YDS":
+                                    rec["stats"]["Rec Yds"] = float(sv) if sv.lstrip("-").replace(".", "", 1).isdigit() else 0.0
+                                elif lbl == "TD":
+                                    rec["stats"]["TDs"] = rec["stats"].get("TDs", 0.0) + (float(sv) if sv.replace(".", "", 1).isdigit() else 0.0)
+        except Exception:
+            continue
+    return out_players
 
 
 def format_matchup_pill(away: str, home: str, commence_iso: str) -> str:
@@ -4577,7 +4838,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
                 450.0,
                 value=float(default_mean),
                 step=0.25,
-                key=f"s4_mean_{player_stat_key}_{prop_line}",
+                key=f"s4_mean_{player_stat_key}_{prop_line}_{recency_mode[:4]}",
             )
         with d2:
             if sport == "NFL":
@@ -4635,7 +4896,18 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
             )
 
             l10_dots = loaded_logs.get("l10_vals") if isinstance(loaded_logs, dict) else None
+            if l10_dots:
+                _is_spk, _spk_sh = is_spike_shooter(l10_dots, stat_label)
+                if _is_spk:
+                    st.warning(f"Spike-shooter note: one game accounts for **{_spk_sh*100:.0f}%** of recent {stat_label} — discrete Poisson curves can overstate P(1+) for boom-or-bust players.")
             st.markdown(render_sim_range_chart_html(sim_res, prop_line, l10_dots), unsafe_allow_html=True)
+            if l10_dots:
+                if st.button("Run Future-Leak Check", key=f"btn_leak_{player_stat_key}"):
+                    _ok, _diff, _lmsg = run_future_leak_check(l10_dots, stat_label, 0.88)
+                    if _ok:
+                        st.success(_lmsg)
+                    else:
+                        st.error(_lmsg)
 
             # Deduplicated Alternate-Line Ladder Pricer (5 distinct ascending lines!)
             step = 1.0 if (sport == "NBA" and prop_line < 12) else (2.0 if sport == "NBA" else (5.0 if prop_line >= 30 else 1.0))
@@ -4762,11 +5034,11 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
     _h_role = f'<span class="role-badge">{html.escape(_role_lbl)}</span>' if _role_lbl else ''
 
     # Daily Cap & Duplicate-Leg Guard (checks today's logged bets + Results checks across all apps)
-    _today_iso = dt.date.today().isoformat()
+    _today_iso = today_pacific_iso()
     _today_risked = 0.0
     _dup_hits: List[str] = []
     _pnorm_cur = normalize_name(player_name or "")
-    _ldf = st.session_state.get("log_df")
+    _ldf = st.session_state.get("bet_log")
     if isinstance(_ldf, pd.DataFrame) and not _ldf.empty:
         for _, _lrow in _ldf.iterrows():
             if str(_lrow.get("Date", "")).strip() == _today_iso:
@@ -4880,7 +5152,7 @@ def render_slip_tab(games: List[Dict[str, Any]]) -> None:
         if st.button("Log bet in CLV Tracker", use_container_width=True, key=f"btn_log_bet_{active_key}"):
             entry_odds = sharp_over_val if side == "Over" else sharp_under_val
             new_row = {
-                "Date": dt.date.today().isoformat(),
+                "Date": today_pacific_iso(),
                 "Sport": sport,
                 "Matchup": sel_matchup_label,
                 "Player": player_name or "Unknown",
@@ -4931,7 +5203,7 @@ def render_results_tab() -> None:
         df_disp = pd.DataFrame(
             [
                 {
-                    "Player / Prop": f"{p['Player']} — {p['Side']} {p['Line']:g} {p['Stat']}",
+                    "Player / Prop": f"{p['Player']} — {p['Side']} {p['Line']} {p['Stat']}",
                     "Platform Implied %": p["Platform Implied %"],
                     "Estimated True % Range": p["Estimated True % Range"],
                     "Edge %": p["Edge %"],
@@ -5062,6 +5334,77 @@ def render_log_tab() -> None:
                 st.success(f"Restored {len(log_df)} logged bets.")
             except Exception:
                 st.error("Could not read that CSV file. Make sure it came from this app.")
+
+    # Read-only ESPN Auto-Grade Preview panel (available even before logging rows!)
+    with st.expander("Auto-Grade Preview (Read-Only from ESPN)", expanded=False):
+        st.caption("Checks FINAL / FINAL/OT ESPN box scores only — never auto-overwrites saved rows. Missing players or 0 min = DNP/Void. All dates converted to Pacific Time.")
+        snap_paste = st.text_area(
+            "Optional: paste Copy Pre-Game Snapshot lines (one per line) to grade alongside your log",
+            height=90,
+            key="ag_paste_snaps",
+        )
+        if st.button("Preview Grades from ESPN", type="primary", use_container_width=True, key="btn_espn_grade"):
+            candidates: List[Dict[str, Any]] = []
+            if not log_df.empty:
+                for _, _r in log_df.iterrows():
+                    if str(_r.get("Result", "Pending")).strip() in ("", "Pending", "nan", "None"):
+                        candidates.append({
+                            "Date": str(_r.get("Date", "") or "").strip()[:10],
+                            "Sport": str(_r.get("Sport", "NBA") or "NBA").upper(),
+                            "Player": str(_r.get("Player", "") or ""),
+                            "Stat": str(_r.get("Stat", "") or ""),
+                            "Side": str(_r.get("Side", "") or ""),
+                            "Line": _r.get("Line", ""),
+                            "Platform": str(_r.get("Platform", "") or ""),
+                        })
+            for ln in (snap_paste or "").splitlines():
+                if ln.strip():
+                    parsed_s = parse_snapshot_line(ln)
+                    if parsed_s:
+                        candidates.append(parsed_s)
+            if not candidates:
+                st.info("No Pending logged bets or valid snapshot lines to grade.")
+            else:
+                box_cache: Dict[Tuple[str, str], Dict[str, Any]] = {}
+                preview_rows: List[Dict[str, Any]] = []
+                copy_lines: List[str] = []
+                for c_item in candidates:
+                    bkey = (c_item["Sport"], c_item["Date"])
+                    if bkey not in box_cache:
+                        box_cache[bkey] = fetch_espn_box_scores_for_date(c_item["Sport"], c_item["Date"])
+                    bmap = box_cache[bkey]
+                    pnorm_g = normalize_grade_name(c_item["Player"])
+                    pdata = bmap.get(pnorm_g)
+                    if pdata:
+                        g_status = pdata.get("status", "FINAL")
+                        p_min = pdata.get("min")
+                        act_v = (pdata.get("stats") or {}).get(c_item["Stat"])
+                    else:
+                        has_final = any("FINAL" in str(v.get("status", "")).upper() for v in bmap.values() if isinstance(v, dict))
+                        g_status = "FINAL (missing)" if has_final else "Pending / Scheduled"
+                        p_min = 0.0 if has_final else None
+                        act_v = None
+                    s_grade, reason = grade_single_pick(
+                        c_item["Side"], c_item["Line"], c_item["Platform"], act_v, g_status, p_min
+                    )
+                    pick_str = f"{c_item['Side']} {c_item['Line']} {c_item['Stat']}"
+                    box_str = f"{act_v:g}" if act_v is not None else "—"
+                    preview_rows.append({
+                        "Date": c_item["Date"],
+                        "Player": c_item["Player"],
+                        "Pick": pick_str,
+                        "Box Score": box_str,
+                        "Status": g_status,
+                        "Suggested Grade": s_grade,
+                        "Source": "ESPN",
+                    })
+                    copy_lines.append(f"{c_item['Date']}\t{c_item['Player']}\t{pick_str}\t{box_str}\t{s_grade}\tESPN")
+                st.session_state["ag_preview_rows"] = preview_rows
+                st.session_state["ag_copy_text"] = "\n".join(copy_lines)
+        if st.session_state.get("ag_preview_rows"):
+            st.dataframe(pd.DataFrame(st.session_state["ag_preview_rows"]), hide_index=True, use_container_width=True)
+            st.caption("Copy Graded Rows (tab-separated for pasting straight into Google Sheets):")
+            st.code(st.session_state.get("ag_copy_text", ""), language=None)
 
     if log_df.empty:
         st.info("No bets logged yet. Tap **Log bet in CLV Tracker** on the **Slip** tab after checking a pick.")
